@@ -16,3 +16,9 @@ htmlcov/
 .vscode/
 
 *.log
+
+# Local backup and test helper files
+backup_insurance_db.ps1
+create_assessor_account.py
+create_finance_account.py
+test-claim.pdf

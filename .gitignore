@@ -22,3 +22,8 @@ htmlcov/
 .vscode/
 .DS_Store
 private_uploads/
+# Local backup and test helper files
+backup_insurance_db.ps1
+create_assessor_account.py
+create_finance_account.py
+test-claim.pdf
