@@ -27,3 +27,6 @@ backup_insurance_db.ps1
 create_assessor_account.py
 create_finance_account.py
 test-claim.pdf
+
+# Generated service coverage report
+service-coverage-report.zip
