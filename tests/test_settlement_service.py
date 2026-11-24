@@ -193,6 +193,8 @@ def test_create_settlement_handles_duplicate_constraint(
             mock_cursor.fetchone.return_value = ("APPROVED",)
         elif "SELECT settlement_id" in sql:
             mock_cursor.fetchone.return_value = None
+        elif "SELECT approved_amount" in sql:
+            mock_cursor.fetchone.return_value = ("500.00",)
         elif "INSERT INTO settlements" in sql:
             raise DuplicateClaimSettlement("Duplicate claim settlement")
 

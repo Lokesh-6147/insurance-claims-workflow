@@ -29,6 +29,7 @@ from services.auth_service import (
 from services.document_service import (
     upload_claim_document,
     get_claim_documents,
+
     get_staff_claim_documents,
     review_claim_document,
 )
@@ -54,6 +55,7 @@ from services.claim_service import (
     get_customer_claim_details,
     get_staff_claim_queue,
     get_staff_claim_details,
+    get_claim_supervisor_approvals,
     create_claim_assessment,
     get_claim_assessments,
     record_claim_decision,
@@ -106,7 +108,6 @@ if not app.config["SECRET_KEY"]:
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-
 
 
 # ------------------------------------------------------------
@@ -680,6 +681,9 @@ def staff_claim_details_page(
                 claim_id
             )
         )
+        supervisor_approvals = (
+            get_claim_supervisor_approvals(claim_id)
+        )
 
         return render_template(
             "staff_claim_details.html",
@@ -914,11 +918,10 @@ def submit_claim_assessment(
     methods=["POST"],
 )
 @staff_required(
-    "Claims Approver"
+    "Claims Adjuster",
+    "Claims Supervisor",
 )
-def submit_claim_decision(
-    claim_id
-):
+def submit_claim_decision(claim_id):
 
     decision = request.form.get(
         "decision",
@@ -930,42 +933,43 @@ def submit_claim_decision(
         "",
     ).strip()
 
-    if not decision:
+    approved_amount = request.form.get(
+        "approved_amount",
+        "",
+    ).strip()
 
+    if not decision:
         return (
             "A claim decision is required.",
             400,
         )
 
     if not reason:
-
         return (
             "A decision reason is required.",
             400,
         )
 
     try:
-
-        decision_id = (
-            record_claim_decision(
-                claim_id=claim_id,
-                approver_id=session[
-                    "staff_user_id"
-                ],
-                decision=decision,
-                reason=reason,
-            )
+        result = record_claim_decision(
+            claim_id=claim_id,
+            approver_id=session["staff_user_id"],
+            decision=decision,
+            reason=reason,
+            approved_amount=(
+                approved_amount
+                if decision == "APPROVED"
+                else None
+            ),
         )
 
     except ValueError as exc:
-
         return (
             str(exc),
             400,
         )
 
     except Exception:
-
         app.logger.exception(
             "Failed to record decision "
             "for claim %s",
@@ -978,9 +982,27 @@ def submit_claim_decision(
             500,
         )
 
+    if (
+        isinstance(result, dict)
+        and result.get("status")
+        == "PENDING_SECOND_APPROVAL"
+    ):
+        app.logger.info(
+            "First supervisor approval recorded "
+            "for claim %s; awaiting second approval",
+            claim_id,
+        )
+
+        return redirect(
+            url_for(
+                "staff_claim_details_page",
+                claim_id=claim_id,
+            )
+        )
+
     app.logger.info(
         "Decision %s recorded for claim %s",
-        decision_id,
+        result,
         claim_id,
     )
 

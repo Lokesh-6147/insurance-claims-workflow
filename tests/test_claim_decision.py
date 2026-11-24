@@ -16,7 +16,9 @@ def test_approval_is_blocked_when_fraud_flags_are_unresolved(
     mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
 
     def execute_side_effect(sql, params=None):
-        if "SELECT status" in sql:
+        if "SELECT r.role_name" in sql:
+            mock_cursor.fetchall.return_value = [("Claims Supervisor",)]
+        elif "SELECT status" in sql:
             mock_cursor.fetchone.return_value = ("APPROVAL_PENDING",)
 
         elif "SELECT EXISTS" in sql and "assessments" in sql:
@@ -36,6 +38,7 @@ def test_approval_is_blocked_when_fraud_flags_are_unresolved(
             approver_id=3,
             decision="APPROVED",
             reason="Approve claim",
+            approved_amount="5000",
         )
 
     # Approval must not be recorded.
@@ -66,7 +69,9 @@ def test_approval_is_allowed_when_no_unresolved_fraud_flags(
     mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
 
     def execute_side_effect(sql, params=None):
-        if "SELECT status" in sql:
+        if "SELECT r.role_name" in sql:
+            mock_cursor.fetchall.return_value = [("Claims Supervisor",)]
+        elif "SELECT status" in sql:
             mock_cursor.fetchone.return_value = ("APPROVAL_PENDING",)
 
         elif "SELECT EXISTS" in sql and "assessments" in sql:
@@ -85,6 +90,7 @@ def test_approval_is_allowed_when_no_unresolved_fraud_flags(
         approver_id=3,
         decision="APPROVED",
         reason="Claim reviewed and approved.",
+        approved_amount="5000",
     )
 
     assert decision_id == 123

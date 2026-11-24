@@ -402,6 +402,40 @@ def get_staff_claim_details(claim_id):
         columns = [column.name for column in cur.description]
         return dict(zip(columns, row))
 
+
+def get_claim_supervisor_approvals(claim_id):
+    """Return supervisor approvals for a claim in chronological order."""
+
+    if (
+        not isinstance(claim_id, int)
+        or isinstance(claim_id, bool)
+        or claim_id <= 0
+    ):
+        return []
+
+    query = """
+        SELECT
+            supervisor_id,
+            approved_amount,
+            reason,
+            approved_at
+        FROM claim_supervisor_approvals
+        WHERE claim_id = %s
+        ORDER BY approved_at, approval_id;
+    """
+
+    connection = get_db_connection()
+
+    with connection.cursor() as cur:
+        cur.execute(query, (claim_id,))
+        rows = cur.fetchall()
+        columns = [column.name for column in cur.description]
+
+        return [
+            dict(zip(columns, row))
+            for row in rows
+        ]
+
 def create_claim_assessment(
     claim_id,
     assessor_id,
@@ -642,9 +676,10 @@ def record_claim_decision(
     approver_id,
     decision,
     reason,
+    approved_amount=None,
     conn=None,
 ):
-    """Record an authorized approver's decision and update claim status."""
+    """Record a claim decision with role-based financial approval controls."""
 
     allowed_decisions = {
         "APPROVED": "APPROVED",
@@ -652,11 +687,18 @@ def record_claim_decision(
         "MORE_INFORMATION_REQUIRED": "UNDER_REVIEW",
     }
 
-    # Validate input
-    if not isinstance(claim_id, int) or claim_id <= 0:
+    if (
+        isinstance(claim_id, bool)
+        or not isinstance(claim_id, int)
+        or claim_id <= 0
+    ):
         raise ValueError("Invalid claim ID.")
 
-    if not isinstance(approver_id, int) or approver_id <= 0:
+    if (
+        isinstance(approver_id, bool)
+        or not isinstance(approver_id, int)
+        or approver_id <= 0
+    ):
         raise ValueError("Invalid approver ID.")
 
     if decision not in allowed_decisions:
@@ -665,14 +707,44 @@ def record_claim_decision(
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("A decision reason is required.")
 
-    if len(reason.strip()) > 5000:
+    reason = reason.strip()
+    if len(reason) > 5000:
         raise ValueError("Decision reason is too long.")
+
+    amount = None
+
+    if decision == "APPROVED":
+        try:
+            amount = Decimal(str(approved_amount))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError(
+                "A valid approval amount is required."
+            ) from None
+
+        if not amount.is_finite() or amount <= 0:
+            raise ValueError(
+                "The approval amount must be greater than zero."
+            )
+
+        if amount.as_tuple().exponent < -2:
+            raise ValueError(
+                "The approval amount cannot have more than "
+                "two decimal places."
+            )
+
+        if amount >= Decimal("10000000000"):
+            raise ValueError("The approval amount is too large.")
+
+    elif approved_amount not in (None, ""):
+        raise ValueError(
+            "An approval amount is only allowed for an approval decision."
+        )
 
     new_status = allowed_decisions[decision]
 
     with get_db_connection() as conn:
         with conn.cursor() as cur:
-            # Lock the claim row to prevent simultaneous decisions.
+            # Lock the claim to prevent concurrent decisions.
             cur.execute(
                 """
                 SELECT status
@@ -695,7 +767,45 @@ def record_claim_decision(
                     "before a decision can be recorded."
                 )
 
-            # An assessment must exist before approval.
+            # Verify the approver's current active roles.
+            cur.execute(
+                """
+                SELECT r.role_name
+                FROM users u
+                JOIN user_roles ur ON ur.user_id = u.user_id
+                JOIN roles r ON r.role_id = ur.role_id
+                WHERE u.user_id = %s
+                  AND u.is_active = TRUE
+                ORDER BY r.role_name;
+                """,
+                (approver_id,),
+            )
+            roles = {row[0] for row in cur.fetchall()}
+
+            if not roles.intersection(
+                {"Claims Adjuster", "Claims Supervisor"}
+            ):
+                raise ValueError(
+                    "Only Claims Adjusters or Claims Supervisors "
+                    "can record claim decisions."
+                )
+
+            is_supervisor = "Claims Supervisor" in roles
+
+            if decision == "APPROVED":
+                if amount > Decimal("10000") and not is_supervisor:
+                    raise ValueError(
+                        "Claims Adjusters can approve up to 10000 only. "
+                        "A Claims Supervisor is required for this amount."
+                    )
+
+                if amount > Decimal("100000") and not is_supervisor:
+                    raise ValueError(
+                        "A Claims Supervisor is required for "
+                        "high-value claim approval."
+                    )
+
+            # An assessment must exist before any decision.
             cur.execute(
                 """
                 SELECT EXISTS (
@@ -711,7 +821,8 @@ def record_claim_decision(
                 raise ValueError(
                     "An assessment is required before a decision."
                 )
-                        # Approval is blocked while fraud flags are unresolved.
+
+            # Approval is blocked while fraud flags are unresolved.
             if decision == "APPROVED":
                 cur.execute(
                     """
@@ -725,31 +836,91 @@ def record_claim_decision(
                     (claim_id,),
                 )
 
-                has_open_fraud_flags = cur.fetchone()[0]
-
-                if has_open_fraud_flags:
+                if cur.fetchone()[0]:
                     raise ValueError(
                         "Claim approval is blocked because unresolved "
                         "fraud flags require review."
                     )
 
-            # Record the approver's decision.
+            # Claims above 100000 require two distinct supervisors.
+            if decision == "APPROVED" and amount > Decimal("100000"):
+                if not is_supervisor:
+                    raise ValueError(
+                        "Two Claims Supervisor approvals are required "
+                        "for amounts above 100000."
+                    )
+
+                cur.execute(
+                    """
+                    SELECT supervisor_id, approved_amount
+                    FROM claim_supervisor_approvals
+                    WHERE claim_id = %s
+                    ORDER BY approved_at, approval_id
+                    FOR UPDATE;
+                    """,
+                    (claim_id,),
+                )
+                existing_approvals = cur.fetchall()
+
+                if len(existing_approvals) >= 2:
+                    raise ValueError(
+                        "The required supervisor approvals "
+                        "have already been recorded."
+                    )
+
+                if existing_approvals:
+                    first_supervisor_id, first_amount = existing_approvals[0]
+
+                    if first_supervisor_id == approver_id:
+                        raise ValueError(
+                            "A different Claims Supervisor must provide "
+                            "the second approval."
+                        )
+
+                    if first_amount != amount:
+                        raise ValueError(
+                            "The second supervisor must approve "
+                            "the exact same amount."
+                        )
+
+                cur.execute(
+                    """
+                    INSERT INTO claim_supervisor_approvals (
+                        claim_id,
+                        supervisor_id,
+                        approved_amount,
+                        reason
+                    )
+                    VALUES (%s, %s, %s, %s);
+                    """,
+                    (claim_id, approver_id, amount, reason),
+                )
+
+                if not existing_approvals:
+                    return {
+                        "status": "PENDING_SECOND_APPROVAL",
+                        "decision_id": None,
+                    }
+
+            # Record the final decision, including the approved amount.
             cur.execute(
                 """
                 INSERT INTO claim_decisions (
                     claim_id,
                     approver_id,
                     decision,
-                    reason
+                    reason,
+                    approved_amount
                 )
-                VALUES (%s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s)
                 RETURNING decision_id;
                 """,
                 (
                     claim_id,
                     approver_id,
                     decision,
-                    reason.strip(),
+                    reason,
+                    amount,
                 ),
             )
             decision_id = cur.fetchone()[0]
@@ -782,9 +953,8 @@ def record_claim_decision(
                     previous_status,
                     new_status,
                     approver_id,
-                    reason.strip(),
+                    reason,
                 ),
             )
-             
-    return decision_id
 
+    return decision_id
