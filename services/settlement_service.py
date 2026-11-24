@@ -87,6 +87,38 @@ def create_settlement(claim_id, approved_amount, created_by=None):
                         "Only approved claims can be settled."
                     )
 
+                # Read the final approved decision amount.
+                cur.execute(
+                    """
+                    SELECT approved_amount
+                    FROM claim_decisions
+                    WHERE claim_id = %s
+                      AND decision = 'APPROVED'
+                    ORDER BY decided_at DESC, decision_id DESC
+                    LIMIT 1
+                    """,
+                    (claim_id,),
+                )
+                final_decision = cur.fetchone()
+
+                if (
+                    final_decision is None
+                    or final_decision[0] is None
+                ):
+                    raise ValueError(
+                        "This claim has no final approved amount."
+                    )
+
+                final_approved_amount = Decimal(
+                    str(final_decision[0])
+                )
+
+                if amount > final_approved_amount:
+                    raise ValueError(
+                        "Settlement amount cannot exceed "
+                        "the final approved claim amount."
+                    )
+
                 # Create a pending settlement.
                 cur.execute(
                     """

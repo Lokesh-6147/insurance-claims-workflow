@@ -1,5 +1,6 @@
 
 from unittest.mock import patch
+from decimal import Decimal
 
 import pytest
 
@@ -665,7 +666,8 @@ def test_record_claim_decision_rejects_missing_claim():
 
         with pytest.raises(ValueError, match="Claim not found"):
             record_claim_decision(
-                999, 2, "APPROVED", "Decision reason"
+                999, 2, "APPROVED", "Decision reason",
+                approved_amount="5000.00"
             )
 
         cursor.execute.assert_called_once()
@@ -682,7 +684,8 @@ def test_record_claim_decision_rejects_ineligible_claim_status():
             match="Claim must be in APPROVAL_PENDING status",
         ):
             record_claim_decision(
-                1, 2, "APPROVED", "Decision reason"
+                1, 2, "APPROVED", "Decision reason",
+                approved_amount="5000.00"
             )
 
         cursor.execute.assert_called_once()
@@ -696,16 +699,18 @@ def test_record_claim_decision_rejects_claim_without_assessment():
             ("APPROVAL_PENDING",),
             (False,),
         ]
+        cursor.fetchall.return_value = [("Claims Adjuster",)]
 
         with pytest.raises(
             ValueError,
             match="An assessment is required before a decision",
         ):
             record_claim_decision(
-                1, 2, "APPROVED", "Decision reason"
+                1, 2, "APPROVED", "Decision reason",
+                approved_amount="5000.00"
             )
 
-        assert cursor.execute.call_count == 2
+        assert cursor.execute.call_count == 3
 
 
 def test_record_claim_decision_blocks_approval_with_open_fraud_flags():
@@ -717,22 +722,25 @@ def test_record_claim_decision_blocks_approval_with_open_fraud_flags():
             (True,),
             (True,),
         ]
+        cursor.fetchall.return_value = [("Claims Adjuster",)]
 
         with pytest.raises(
             ValueError,
             match="unresolved fraud flags require review",
         ):
             record_claim_decision(
-                1, 2, "APPROVED", "Decision reason"
+                1, 2, "APPROVED", "Decision reason",
+                approved_amount="5000.00"
             )
 
-        assert cursor.execute.call_count == 3
+        assert cursor.execute.call_count == 4
 
 
 def test_record_claim_decision_successfully_approves_claim():
     with patch("services.claim_service.get_db_connection") as mock_db:
         connection = mock_db.return_value.__enter__.return_value
         cursor = connection.cursor.return_value.__enter__.return_value
+        cursor.fetchall.return_value = [("Claims Adjuster",)]
         cursor.fetchone.side_effect = [
             ("APPROVAL_PENDING",),  # Current claim status
             (True,),                 # Assessment exists
@@ -741,7 +749,8 @@ def test_record_claim_decision_successfully_approves_claim():
         ]
 
         result = record_claim_decision(
-            1, 2, "APPROVED", "  Repairs approved  "
+            1, 2, "APPROVED", "  Repairs approved  ",
+            approved_amount="5000.00"
         )
 
     assert result == 42
@@ -759,8 +768,9 @@ def test_record_claim_decision_successfully_approves_claim():
         if "INSERT INTO claim_decisions" in call.args[0]
     )
     assert decision_call.args[1] == (
-        1, 2, "APPROVED", "Repairs approved"
-    )
+    1, 2, "APPROVED", "Repairs approved",
+    Decimal("5000.00"),
+)
 
     # Verify the status history is recorded.
     history_call = next(
@@ -776,6 +786,7 @@ def test_record_claim_decision_successfully_rejects_claim():
     with patch("services.claim_service.get_db_connection") as mock_db:
         connection = mock_db.return_value.__enter__.return_value
         cursor = connection.cursor.return_value.__enter__.return_value
+        cursor.fetchall.return_value = [("Claims Adjuster",)]
         cursor.fetchone.side_effect = [
             ("APPROVAL_PENDING",),  # Current claim status
             (True,),                 # Assessment exists
@@ -808,6 +819,7 @@ def test_record_claim_decision_requests_more_information():
     with patch("services.claim_service.get_db_connection") as mock_db:
         connection = mock_db.return_value.__enter__.return_value
         cursor = connection.cursor.return_value.__enter__.return_value
+        cursor.fetchall.return_value = [("Claims Adjuster",)]
         cursor.fetchone.side_effect = [
             ("APPROVAL_PENDING",),  # Current claim status
             (True,),                 # Assessment exists
