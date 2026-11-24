@@ -196,6 +196,8 @@ def test_create_settlement_handles_duplicate_constraint(
             mock_cursor.fetchone.return_value = ("APPROVED",)
         elif "SELECT settlement_id" in sql:
             mock_cursor.fetchone.return_value = None
+        elif "SELECT approved_amount" in sql:
+            mock_cursor.fetchone.return_value = ("500.00",)
         elif "INSERT INTO settlements" in sql:
             raise DuplicateClaimSettlement("Duplicate claim settlement")
 
@@ -421,6 +423,7 @@ def test_create_settlement_success(mock_get_connection, mock_start_sla):
     mock_cursor.fetchone.side_effect = [
         ("APPROVED",),  # Claim status
         None,            # No existing settlement
+        ("500.00",),  # Final approved claim amount
         (123,),          # Newly created settlement ID
     ]
 
@@ -760,6 +763,8 @@ def test_create_settlement_reraises_unrelated_unique_violation(
             mock_cursor.fetchone.return_value = ("APPROVED",)
         elif "SELECT settlement_id" in sql:
             mock_cursor.fetchone.return_value = None
+        elif "FROM claim_decisions" in sql:
+            mock_cursor.fetchone.return_value = ("500.00",)
         elif "INSERT INTO settlements" in sql:
             raise UnrelatedUniqueViolation("Unrelated uniqueness error")
 

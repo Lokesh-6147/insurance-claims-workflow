@@ -1154,8 +1154,9 @@
                 </section>
             {% endif %}
 
-            <!-- Approver decision -->
-            {% if "Claims Approver" in staff_roles
+            <!-- Claim decision -->
+            {% if ("Claims Adjuster" in staff_roles
+                   or "Claims Supervisor" in staff_roles)
                   and claim.status == "APPROVAL_PENDING" %}
                 <section class="card">
                     <div class="card-header">
@@ -1167,6 +1168,22 @@
                     </div>
 
                     <div class="card-body">
+                        {% if supervisor_approvals and claim.status == "APPROVAL_PENDING" %}
+    <div class="alert alert-info mb-3">
+        <strong>Second Supervisor Approval Required</strong>
+        <p class="mb-1">
+            First supervisor approval has been recorded.
+        </p>
+        <p class="mb-1">
+            Approved Amount:
+            ₹{{ "%.2f"|format(supervisor_approvals[0].approved_amount) }}
+        </p>
+        <p class="mb-0">
+            A different Claims Supervisor must approve the exact same amount
+            to finalize this claim.
+        </p>
+    </div>
+{% endif %}
                         <form method="POST"
                               action="{{ url_for(
                                   'submit_claim_decision',
@@ -1199,6 +1216,25 @@
                                         Request More Information
                                     </option>
                                 </select>
+                            </div>
+
+                            <div class="mb-3">
+                                <label for="approved_amount"
+                                       class="form-label">
+                                    Approved Amount
+                                </label>
+
+                                <input type="number"
+                                       class="form-control"
+                                       id="approved_amount"
+                                       name="approved_amount"
+                                       min="0.01"
+                                       step="0.01"
+                                       placeholder="Enter approved amount">
+
+                                <div class="form-text">
+                                    Required when approving a claim.
+                                </div>
                             </div>
 
                             <div class="mb-3">
