@@ -10,11 +10,12 @@ from flask import (
     session,
     redirect,
     url_for,
+    g,
 )
 
 from flask_wtf.csrf import CSRFProtect
 from dotenv import load_dotenv
-
+from uuid import uuid4
 
 from services.customer_service import (
     register_customer,
@@ -85,7 +86,33 @@ load_dotenv()
 
 
 app = Flask(__name__)
+# ============================================================
+# REQUEST CORRELATION ID
+# ============================================================
 
+@app.before_request
+def assign_correlation_id():
+    """Assign a unique ID to each incoming request."""
+
+    g.correlation_id = str(uuid4())
+
+    app.logger.info(
+        "request_started correlation_id=%s method=%s path=%s",
+        g.correlation_id,
+        request.method,
+        request.path,
+    )
+
+
+@app.after_request
+def add_correlation_id(response):
+    """Return the request ID in the response headers."""
+
+    response.headers["X-Correlation-ID"] = (
+        g.correlation_id
+    )
+
+    return response
 
 # ------------------------------------------------------------
 # Flask secret key
