@@ -93,6 +93,7 @@ Claim events are recorded in the PostgreSQL transactional outbox within the tran
 └── .github/
     └── workflows/
         └── ci.yml
+        ```
 
 ## 7. Environment Configuration
 
