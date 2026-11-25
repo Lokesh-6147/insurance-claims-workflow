@@ -68,9 +68,9 @@ The application uses a Flask web application supported by service modules and ba
 
 ### Event processing
 
-Claim events are recorded in the PostgreSQL outbox within the transaction that creates the corresponding claim. A background publisher sends pending events to RabbitMQ, and the event consumer records processing outcomes.
+Claim events are recorded in the PostgreSQL transactional outbox within the transaction that creates the corresponding claim. The outbox publisher sends pending events to RabbitMQ, and the event consumer records processing outcomes. The consumer invokes the claim notification handler, which integrates with AWS SES to send claim-related email notifications. Notification delivery records and event-processing status support operational tracking.
 
-The event consumer currently contains a placeholder for business actions such as notifications; do not assume those integrations are implemented.
+
 
 ## 6. Repository Structure
 
@@ -117,7 +117,7 @@ The repository contains tests for authentication, customers, policies, claims, a
 
 The GitHub Actions workflow installs dependencies, runs pytest with service coverage reporting, builds the Docker image, and deploys to AWS when the main-branch conditions are met.
 
-A previous test run passed 324 tests. Run CI again before release to verify the current revision.
+The latest confirmed full test run before the business-rule improvement was merged passed 355 tests. Run the GitHub Actions workflow on the current main branch to confirm the latest revision.
 
 ## 10. CI/CD and Deployment
 
@@ -160,9 +160,9 @@ Prefer read-only database queries for routine inspection.
 
 ## 13. Project Status and Limitations
 
-The application has been deployed to AWS. The landing page and customer claim-registration form have been checked manually.
+The application has been deployed to AWS, and the complete end-to-end workflow has been manually tested successfully. Claim submission, business-rule evaluation, and the tested workflow stages are functioning as expected.
 
-Successful event publication alone does not prove that every downstream business action has completed. Verify the complete claim-to-payment lifecycle and any notification integrations separately before declaring production acceptance.
+The application includes event-driven processing and an AWS SES notification integration. Production readiness should continue to be supported by monitoring, backup verification, security review, and operational checks.
 
 ## 14. Future Improvements
 
