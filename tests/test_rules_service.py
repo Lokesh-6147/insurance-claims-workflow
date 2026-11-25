@@ -373,3 +373,47 @@ def test_evaluate_claim_rules_without_fraud_flags(
     assert result["claim_count_12_months"] == 1
     assert result["evaluated_rules"]["EARLY_LOSS_DAYS"] is False
     assert result["evaluated_rules"]["ANNUAL_CLAIM_COUNT"] is False
+
+@patch("services.rules_service.get_active_rules")
+def test_evaluate_claim_rules_reports_missing_required_rule(
+    mock_active_rules,
+    active_claim_rules,
+):
+    mock_active_rules.return_value = [
+        rule for rule in active_claim_rules
+        if rule["rule_code"] != "EARLY_LOSS_DAYS"
+    ]
+
+    with pytest.raises(ValueError, match="EARLY_LOSS_DAYS"):
+        evaluate_claim_rules(
+            customer_id=10,
+            claimed_amount=Decimal("500"),
+            policy_start_date=date(2026, 1, 1),
+            incident_date=date(2026, 1, 20),
+        )
+
+@patch("services.rules_service.get_active_rules")
+@patch("services.rules_service.qualifies_for_auto_approval", return_value=True)
+@patch("services.rules_service.requires_supervisor_review", return_value=False)
+@patch("services.rules_service.is_early_loss", return_value=False)
+@patch("services.rules_service.count_claims_in_12_months", return_value=3)
+def test_evaluate_claim_rules_counts_annual_claims_once(
+    mock_claim_count,
+    mock_early_loss,
+    mock_supervisor,
+    mock_auto_approval,
+    mock_active_rules,
+    active_claim_rules,
+):
+    mock_active_rules.return_value = active_claim_rules
+
+    result = evaluate_claim_rules(
+        customer_id=10,
+        claimed_amount=Decimal("500"),
+        policy_start_date=date(2026, 1, 1),
+        incident_date=date(2026, 6, 1),
+    )
+
+    assert result["claim_count_12_months"] == 3
+    assert result["evaluated_rules"]["ANNUAL_CLAIM_COUNT"] is True
+    mock_claim_count.assert_called_once_with(10, date(2026, 6, 1))
