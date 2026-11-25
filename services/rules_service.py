@@ -149,6 +149,19 @@ def evaluate_claim_rules(
         for rule in rules
     }
 
+    required_rule_codes = {
+        "AUTO_APPROVE_LIMIT",
+        "SUPERVISOR_REVIEW_LIMIT",
+        "EARLY_LOSS_DAYS",
+        "ANNUAL_CLAIM_COUNT",
+    }
+    missing_rule_codes = sorted(required_rule_codes - rules_by_code.keys())
+
+    if missing_rule_codes:
+        raise ValueError(
+            "Missing or inactive required claim rules: "
+            + ", ".join(missing_rule_codes)
+        )
     auto_rule = rules_by_code["AUTO_APPROVE_LIMIT"]
     supervisor_rule = rules_by_code["SUPERVISOR_REVIEW_LIMIT"]
     early_loss_rule = rules_by_code["EARLY_LOSS_DAYS"]
@@ -177,10 +190,8 @@ def evaluate_claim_rules(
         incident_date,
     )
 
-    annual_claim_threshold_reached = has_annual_claim_threshold(
-        customer_id,
-        incident_date,
-        annual_claim_rule,
+    annual_claim_threshold_reached = (
+        claim_count >= int(annual_claim_rule["numeric_value"])
     )
 
     fraud_flags = []
