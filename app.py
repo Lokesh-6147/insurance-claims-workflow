@@ -106,8 +106,12 @@ if not app.config["SECRET_KEY"]:
 # ------------------------------------------------------------
 
 app.config["SESSION_COOKIE_HTTPONLY"] = True
-
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+app.config["SESSION_COOKIE_SECURE"] = (
+    os.getenv("SESSION_COOKIE_SECURE", "False").strip().lower()
+    in ("true", "1", "yes")
+)
 
 
 # ------------------------------------------------------------
