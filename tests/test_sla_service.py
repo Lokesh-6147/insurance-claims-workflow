@@ -164,3 +164,21 @@ def test_mark_breached_slas_without_connection_returns_updated_count(
     assert result == 2
     mock_get_db_connection.assert_called_once()
     assert "UPDATE claim_sla_tracking" in cursor.execute.call_args.args[0]
+
+
+def test_start_sla_manages_its_own_database_connection_context():
+    connection = MagicMock()
+    cursor = connection.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = (123,)
+    connection_context = MagicMock()
+    connection_context.__enter__.return_value = connection
+
+    with patch(
+        "services.sla_service.get_db_connection",
+        return_value=connection_context,
+    ) as mock_get_db:
+        start_sla(1, "SUBMITTED")
+
+    mock_get_db.assert_called_once()
+    connection_context.__enter__.assert_called_once()
+    connection_context.__exit__.assert_called_once()

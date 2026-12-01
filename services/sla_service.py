@@ -1,6 +1,6 @@
+from contextlib import nullcontext
 from datetime import timedelta
 
-from psycopg import connection
 
 from db import get_db_connection
 
@@ -29,45 +29,47 @@ def start_sla(claim_id, stage_name, conn=None):
 
     duration = SLA_DURATIONS[stage_name]
 
-    connection = conn or get_db_connection()
+    connection_context = (
+        nullcontext(conn) if conn is not None else get_db_connection()
+    )
 
-    with connection.cursor() as cur:
-        # Do not create duplicate active SLA records
-        # for the same claim and stage.
-        cur.execute(
-            """
-            SELECT sla_tracking_id
-            FROM claim_sla_tracking
-            WHERE claim_id = %s
-              AND stage_name = %s
-              AND sla_status = 'IN_PROGRESS'
-            """,
-            (claim_id, stage_name),
-        )
-
-        if cur.fetchone() is not None:
-            return
-
-        cur.execute(
-            """
-            INSERT INTO claim_sla_tracking (
-                claim_id,
-                stage_name,
-                started_at,
-                deadline_at,
-                sla_status
+    with connection_context as connection:
+        with connection.cursor() as cur:
+            # Do not create duplicate active SLA records
+            # for the same claim and stage.
+            cur.execute(
+                """
+                SELECT sla_tracking_id
+                FROM claim_sla_tracking
+                WHERE claim_id = %s
+                  AND stage_name = %s
+                  AND sla_status = 'IN_PROGRESS'
+                """,
+                (claim_id, stage_name),
             )
-            VALUES (
-                %s,
-                %s,
-                CURRENT_TIMESTAMP,
-                CURRENT_TIMESTAMP + %s,
-                'IN_PROGRESS'
-            )
-            """,
-            (claim_id, stage_name, duration),
-        )
 
+            if cur.fetchone() is not None:
+                return
+
+            cur.execute(
+                """
+                INSERT INTO claim_sla_tracking (
+                    claim_id,
+                    stage_name,
+                    started_at,
+                    deadline_at,
+                    sla_status
+                )
+                VALUES (
+                    %s,
+                    %s,
+                    CURRENT_TIMESTAMP,
+                    CURRENT_TIMESTAMP + %s,
+                    'IN_PROGRESS'
+                )
+                """,
+                (claim_id, stage_name, duration),
+            )
 
 def complete_sla(claim_id, stage_name, conn=None):
     """Complete the active SLA for a claim stage."""
