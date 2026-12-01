@@ -1062,7 +1062,9 @@ def test_register_claim_success_creates_claim_and_outbox_event():
         "services.claim_service.save_rule_evaluations"
     ) as mock_save_rules, patch(
         "services.claim_service.save_fraud_flags"
-    ) as mock_save_fraud:
+    ) as mock_save_fraud, patch(
+        "services.claim_service.start_sla"
+    ) as mock_start_sla:
 
         mock_db.return_value.__enter__.return_value = connection
 
@@ -1079,6 +1081,9 @@ def test_register_claim_success_creates_claim_and_outbox_event():
     mock_rules.assert_called_once()
     mock_save_rules.assert_called_once()
     mock_save_fraud.assert_called_once()
+    mock_start_sla.assert_called_once_with(
+        101, "SUBMITTED", connection
+    )
 
     sql_statements = [
         call.args[0]

@@ -2,6 +2,8 @@
 
 import json
 import os
+import time
+from types import SimpleNamespace
 
 import pika
 from dotenv import load_dotenv
@@ -17,8 +19,11 @@ from services.event_retry_policy import (
     MAIN_QUEUE,
     MAX_RETRIES,
     get_retry_count,
+    get_in_progress_retry_count,
     next_retry_count,
+    next_in_progress_retry_count,
     should_retry,
+    should_retry_in_progress,
 )
 from services.event_retry_publisher import (
     publish_dead_letter,
@@ -69,9 +74,10 @@ def process_message(ch, method, properties, body):
             ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
         return
 
-    # Step 2: Validate the retry counter.
+    # Step 2: Validate both independent retry counters.
     try:
         retry_count = get_retry_count(properties)
+        in_progress_count = get_in_progress_retry_count(properties)
     except ValueError as exc:
         try:
             publish_dead_letter(ch, body, properties, str(exc))
@@ -84,19 +90,78 @@ def process_message(ch, method, properties, body):
             ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
         return
 
-    # Step 3: Track processing, skipping events already completed.
+    # Step 3: Determine whether this event can be processed.
     try:
-        processing_started = start_event_processing(
+        processing_status = start_event_processing(
             event_id, CONSUMER_NAME
         )
 
-        if not processing_started:
+        if processing_status == "COMPLETED":
             print(
                 f"Event {event_id} is already completed; "
                 "acknowledging duplicate."
             )
             ch.basic_ack(delivery_tag=method.delivery_tag)
             return
+
+        if processing_status == "IN_PROGRESS":
+            # Another consumer owns the active processing lease.
+            # Delay this delivery without consuming normal failure retries.
+            try:
+                if should_retry_in_progress(in_progress_count):
+                    new_count = next_in_progress_retry_count(
+                        in_progress_count
+                    )
+                    headers = dict(
+                        getattr(properties, "headers", None) or {}
+                    )
+                    headers["x-in-progress-count"] = new_count
+
+                    retry_properties = SimpleNamespace(
+                        headers=headers,
+                        content_type=getattr(
+                            properties, "content_type", None
+                        ),
+                    )
+
+                    publish_retry_message(
+                        ch, message, retry_properties, retry_count
+                    )
+                    print(
+                        "Event is still being processed; "
+                        f"in-progress retry {new_count} published."
+                    )
+                else:
+                    publish_dead_letter(
+                        ch,
+                        body,
+                        properties,
+                        "Maximum in-progress retries exceeded.",
+                        retry_count=retry_count,
+                    )
+                    print(
+                        "In-progress retry limit reached; "
+                        "event sent to dead-letter queue."
+                    )
+
+                ch.basic_ack(delivery_tag=method.delivery_tag)
+
+            except Exception as publish_error:
+                print(
+                    "Could not publish in-progress retry/dead-letter "
+                    f"message: {publish_error}"
+                )
+                ch.basic_nack(
+                    delivery_tag=method.delivery_tag, requeue=True
+                )
+            return
+
+        if processing_status != "STARTED":
+            raise RuntimeError(
+                f"Unexpected event processing status: {processing_status}"
+            )
+
+        processing_started = True
 
         print("\nReceived RabbitMQ event:")
         print(json.dumps(message, indent=2))
@@ -150,7 +215,7 @@ def process_message(ch, method, properties, body):
 
 
 def main():
-    """Connect to RabbitMQ and start consuming claim events."""
+    """Connect to RabbitMQ and reconnect after connection failures."""
 
     host = os.getenv("RABBITMQ_HOST", "localhost")
     port = int(os.getenv("RABBITMQ_PORT", "5672"))
@@ -163,27 +228,52 @@ def main():
         host=host,
         port=port,
         credentials=credentials,
+        socket_timeout=5,
+        blocked_connection_timeout=30,
     )
 
-    connection = pika.BlockingConnection(parameters)
-    channel = connection.channel()
+    while True:
+        connection = None
 
-    # Enable publisher confirms for retry/dead-letter publishing.
-    channel.confirm_delivery()
-    declare_event_queues(channel)
+        try:
+            connection = pika.BlockingConnection(parameters)
+            channel = connection.channel()
 
-    channel.basic_qos(prefetch_count=1)
-    channel.basic_consume(
-        queue=queue,
-        on_message_callback=process_message,
-    )
+            # Enable publisher confirms for retry/dead-letter publishing.
+            channel.confirm_delivery()
+            declare_event_queues(channel)
 
-    print(f"Waiting for events on queue '{queue}'. Press Ctrl+C to stop.")
-    try:
-        channel.start_consuming()
-    finally:
-        if connection.is_open:
-            connection.close()
+            channel.basic_qos(prefetch_count=1)
+            channel.basic_consume(
+                queue=queue,
+                on_message_callback=process_message,
+            )
+
+            print(
+                f"Waiting for events on queue '{queue}'. "
+                "Press Ctrl+C to stop."
+            )
+            channel.start_consuming()
+
+        except KeyboardInterrupt:
+            print("RabbitMQ consumer stopped.")
+            break
+
+        except (pika.exceptions.AMQPError, OSError) as exc:
+            print(f"RabbitMQ connection failed or was lost: {exc}")
+
+        finally:
+            if connection is not None and connection.is_open:
+                try:
+                    connection.close()
+                except pika.exceptions.AMQPError as close_error:
+                    print(
+                        "Could not close RabbitMQ connection cleanly: "
+                        f"{close_error}"
+                    )
+
+        print("Retrying RabbitMQ connection in 5 seconds...")
+        time.sleep(5)
 
 
 if __name__ == "__main__":

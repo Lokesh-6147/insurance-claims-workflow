@@ -144,6 +144,9 @@ def register_claim(
                 ),
             ).fetchone()
 
+            # Start the initial SLA within the claim transaction.
+            start_sla(claim[0], "SUBMITTED", connection)
+
             # 8. Evaluate configurable claim rules.
             rule_evaluation = evaluate_claim_rules(
                 customer_id=customer_id,

@@ -31,6 +31,7 @@ def test_success_completes_and_acknowledges(
     mock_start, mock_complete, mock_notification
 ):
     mock_notification.return_value = True
+    mock_start.return_value = "STARTED"
     channel = MagicMock()
     method = SimpleNamespace(delivery_tag=101)
 
@@ -68,6 +69,7 @@ def test_processing_failure_publishes_retry_then_acknowledges(
 ):
     channel = MagicMock()
     method = SimpleNamespace(delivery_tag=103)
+    mock_start.return_value = "STARTED"
     mock_complete.side_effect = RuntimeError("Database unavailable")
 
     event_consumer.process_message(
@@ -107,6 +109,7 @@ def test_exhausted_retries_go_to_dead_letter(
 ):
     channel = MagicMock()
     method = SimpleNamespace(delivery_tag=105)
+    mock_start.return_value = "STARTED"
     mock_complete.side_effect = RuntimeError("Still failing")
 
     event_consumer.process_message(
@@ -148,6 +151,7 @@ def test_failed_retry_publish_requeues_original(
 ):
     channel = MagicMock()
     method = SimpleNamespace(delivery_tag=107)
+    mock_start.return_value = "STARTED"
     mock_complete.side_effect = RuntimeError("Database unavailable")
     mock_retry.side_effect = RuntimeError("Broker unavailable")
 
@@ -190,8 +194,8 @@ def test_completed_duplicate_is_acknowledged_without_reprocessing(
     channel = MagicMock()
     method = SimpleNamespace(delivery_tag=109)
 
-    # False means this event was already completed.
-    mock_start.return_value = False
+    # COMPLETED means this event was already processed.
+    mock_start.return_value = "COMPLETED"
 
     event_consumer.process_message(
         channel,
@@ -208,3 +212,96 @@ def test_completed_duplicate_is_acknowledged_without_reprocessing(
 
     channel.basic_ack.assert_called_once_with(delivery_tag=109)
     channel.basic_nack.assert_not_called()
+
+
+@patch("event_consumer.publish_retry_message")
+@patch("event_consumer.start_event_processing")
+def test_in_progress_event_publishes_delayed_retry(
+    mock_start, mock_retry
+):
+    channel = MagicMock()
+    method = SimpleNamespace(delivery_tag=110)
+    mock_start.return_value = "IN_PROGRESS"
+
+    event_consumer.process_message(
+        channel,
+        method,
+        properties({"x-retry-count": 1, "x-in-progress-count": 2}),
+        json.dumps(valid_message()).encode(),
+    )
+
+    mock_retry.assert_called_once()
+    retry_properties = mock_retry.call_args.args[2]
+    assert retry_properties.headers["x-retry-count"] == 1
+    assert retry_properties.headers["x-in-progress-count"] == 3
+    assert mock_retry.call_args.args[3] == 1
+    channel.basic_ack.assert_called_once_with(delivery_tag=110)
+    channel.basic_nack.assert_not_called()
+
+
+@patch("event_consumer.publish_dead_letter")
+@patch("event_consumer.start_event_processing")
+def test_in_progress_retry_limit_goes_to_dead_letter(
+    mock_start, mock_dead
+):
+    channel = MagicMock()
+    method = SimpleNamespace(delivery_tag=111)
+    mock_start.return_value = "IN_PROGRESS"
+
+    event_consumer.process_message(
+        channel,
+        method,
+        properties({"x-in-progress-count": 30}),
+        json.dumps(valid_message()).encode(),
+    )
+
+    mock_dead.assert_called_once()
+    assert "in-progress" in mock_dead.call_args.args[3].lower()
+    channel.basic_ack.assert_called_once_with(delivery_tag=111)
+    channel.basic_nack.assert_not_called()
+
+
+@patch("event_consumer.publish_retry_message")
+@patch("event_consumer.start_event_processing")
+def test_failed_in_progress_retry_publish_requeues_original(
+    mock_start, mock_retry
+):
+    channel = MagicMock()
+    method = SimpleNamespace(delivery_tag=112)
+    mock_start.return_value = "IN_PROGRESS"
+    mock_retry.side_effect = RuntimeError("Broker unavailable")
+
+    event_consumer.process_message(
+        channel,
+        method,
+        properties(),
+        json.dumps(valid_message()).encode(),
+    )
+
+    channel.basic_nack.assert_called_once_with(
+        delivery_tag=112, requeue=True
+    )
+    channel.basic_ack.assert_not_called()
+
+
+@patch("time.sleep")
+@patch("event_consumer.pika.BlockingConnection")
+def test_main_reconnects_after_rabbitmq_connection_failure(
+    mock_connection, mock_sleep
+):
+    channel = MagicMock()
+    channel.start_consuming.side_effect = KeyboardInterrupt
+
+    connection = MagicMock()
+    connection.channel.return_value = channel
+
+    mock_connection.side_effect = [
+        event_consumer.pika.exceptions.AMQPConnectionError(),
+        connection,
+    ]
+
+    event_consumer.main()
+
+    assert mock_connection.call_count == 2
+    mock_sleep.assert_called_once()
+    connection.close.assert_called_once()

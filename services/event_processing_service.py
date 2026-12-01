@@ -1,11 +1,13 @@
-
-"""Track claim-event processing and avoid reprocessing completed events."""
+"""Track claim-event processing and recover events abandoned by consumers."""
 
 from db import get_db_connection
 
 
+PROCESSING_LEASE_MINUTES = 15
+
+
 def start_event_processing(event_id, consumer_name):
-    """Claim an event for processing; return False if already completed."""
+    """Claim an event and report whether it can be processed."""
     with get_db_connection() as connection:
         cursor = connection.execute(
             """
@@ -28,11 +30,39 @@ def start_event_processing(event_id, consumer_name):
                 processed_at = NULL,
                 last_error = NULL
             WHERE event_processing.processing_status = 'FAILED'
+               OR (
+                    event_processing.processing_status = 'PROCESSING'
+                    AND event_processing.received_at <=
+                        CURRENT_TIMESTAMP - (%s * INTERVAL '1 minute')
+               )
             RETURNING event_id
+            """,
+            (event_id, consumer_name, PROCESSING_LEASE_MINUTES),
+        )
+
+        if cursor.fetchone() is not None:
+            return "STARTED"
+
+        status_cursor = connection.execute(
+            """
+            SELECT processing_status
+            FROM event_processing
+            WHERE event_id = %s
+              AND consumer_name = %s
             """,
             (event_id, consumer_name),
         )
-        return cursor.fetchone() is not None
+        status_row = status_cursor.fetchone()
+
+        if status_row is None:
+            raise RuntimeError(
+                "Unable to determine event processing status."
+            )
+
+        if status_row[0] == "COMPLETED":
+            return "COMPLETED"
+
+        return "IN_PROGRESS"
 
 
 def complete_event_processing(event_id, consumer_name):
