@@ -587,8 +587,25 @@ def create_claim_assessment(
             result = cur.fetchone()
             assessment_id = result[0]
 
-            # Route the claim based on the assessor's recommendation.
-            if recommendation in {
+            # Keep claims with unresolved fraud flags under review.
+            cur.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM fraud_flags
+                    WHERE claim_id = %s
+                      AND review_status IN ('OPEN', 'UNDER_REVIEW')
+                );
+                """,
+                (claim_id,),
+            )
+
+            has_unresolved_fraud_flags = cur.fetchone()[0]
+
+            # Fraud review takes priority over the assessor's recommendation.
+            if has_unresolved_fraud_flags:
+                new_status = "UNDER_REVIEW"
+            elif recommendation in {
                 "RECOMMEND_APPROVAL",
                 "RECOMMEND_REJECTION",
             }:

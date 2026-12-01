@@ -862,6 +862,7 @@ def test_create_claim_assessment_routes_approval_recommendation():
         cursor.fetchone.side_effect = [
             ("SUBMITTED",),
             (42,),
+	    (False,),
         ]
 
         assessment_id = create_claim_assessment(
@@ -913,6 +914,7 @@ def test_create_claim_assessment_routes_rejection_recommendation():
         cursor.fetchone.side_effect = [
             ("SUBMITTED",),
             (43,),
+	    (False,),
         ]
 
         assessment_id = create_claim_assessment(
@@ -959,6 +961,7 @@ def test_create_claim_assessment_routes_more_information():
         cursor.fetchone.side_effect = [
             ("SUBMITTED",),
             (44,),
+	    (False,),
         ]
 
         assessment_id = create_claim_assessment(
@@ -1005,6 +1008,7 @@ def test_create_claim_assessment_reuses_existing_connection():
     cursor.fetchone.side_effect = [
         ("SUBMITTED",),
         (45,),
+	(False,),
     ]
 
     with patch("services.claim_service.complete_sla"), \

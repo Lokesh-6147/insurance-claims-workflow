@@ -23,6 +23,7 @@ def test_assessment_recommendation_moves_claim_to_approval_pending(
     cursor.fetchone.side_effect = [
         ("SUBMITTED",),
         (456,),
+	(False,),
     ]
 
     assessment_id = create_claim_assessment(
@@ -96,6 +97,7 @@ def test_assessment_reuses_supplied_connection(
     cursor.fetchone.side_effect = [
         ("SUBMITTED",),
         (789,),
+	(False,),
     ]
 
     assessment_id = create_claim_assessment(
@@ -115,4 +117,51 @@ def test_assessment_reuses_supplied_connection(
     )
     mock_start_sla.assert_called_once_with(
         101, "APPROVAL_PENDING", connection
+    )
+@patch("services.claim_service.start_sla")
+@patch("services.claim_service.complete_sla")
+@patch("services.claim_service.get_db_connection")
+def test_assessment_with_open_fraud_flag_stays_under_review(
+    mock_get_connection,
+    mock_complete_sla,
+    mock_start_sla,
+):
+    connection = MagicMock()
+    cursor = MagicMock()
+
+    mock_get_connection.return_value.__enter__.return_value = connection
+    connection.cursor.return_value.__enter__.return_value = cursor
+
+    # Claim status, assessment ID, and unresolved fraud flag.
+    cursor.fetchone.side_effect = [
+        ("SUBMITTED",),
+        (456,),
+        (True,),
+    ]
+
+    assessment_id = create_claim_assessment(
+        claim_id=99,
+        assessor_id=3,
+        damage_description="Front bumper damage",
+        estimated_repair_cost="1500.00",
+        recommendation="RECOMMEND_APPROVAL",
+        assessment_notes="Fraud review required",
+    )
+
+    assert assessment_id == 456
+
+    status_updates = [
+        call
+        for call in cursor.execute.call_args_list
+        if "UPDATE claims" in call.args[0]
+    ]
+
+    assert len(status_updates) == 1
+    assert status_updates[0].args[1] == ("UNDER_REVIEW", 99)
+
+    mock_complete_sla.assert_called_once_with(
+        99, "SUBMITTED", connection
+    )
+    mock_start_sla.assert_called_once_with(
+        99, "UNDER_REVIEW", connection
     )
