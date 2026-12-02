@@ -696,9 +696,10 @@ def test_record_claim_decision_rejects_claim_without_assessment():
         connection = mock_db.return_value.__enter__.return_value
         cursor = connection.cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [
-            ("APPROVAL_PENDING",),
-            (False,),
-        ]
+    ("APPROVAL_PENDING",),  # Current claim status
+    (False,),                # Supervisor rule not triggered
+    (False,),                # Assessment does not exist
+]
         cursor.fetchall.return_value = [("Claims Adjuster",)]
 
         with pytest.raises(
@@ -710,7 +711,7 @@ def test_record_claim_decision_rejects_claim_without_assessment():
                 approved_amount="5000.00"
             )
 
-        assert cursor.execute.call_count == 3
+        assert cursor.execute.call_count == 4
 
 
 def test_record_claim_decision_blocks_approval_with_open_fraud_flags():
@@ -718,10 +719,11 @@ def test_record_claim_decision_blocks_approval_with_open_fraud_flags():
         connection = mock_db.return_value.__enter__.return_value
         cursor = connection.cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [
-            ("APPROVAL_PENDING",),
-            (True,),
-            (True,),
-        ]
+    ("APPROVAL_PENDING",),  # Current claim status
+    (False,),                # Supervisor rule not triggered
+    (True,),                 # Assessment exists
+    (True,),                 # Open fraud flags exist
+]
         cursor.fetchall.return_value = [("Claims Adjuster",)]
 
         with pytest.raises(
@@ -733,7 +735,7 @@ def test_record_claim_decision_blocks_approval_with_open_fraud_flags():
                 approved_amount="5000.00"
             )
 
-        assert cursor.execute.call_count == 4
+        assert cursor.execute.call_count == 5
 
 
 def test_record_claim_decision_successfully_approves_claim():
@@ -742,11 +744,12 @@ def test_record_claim_decision_successfully_approves_claim():
         cursor = connection.cursor.return_value.__enter__.return_value
         cursor.fetchall.return_value = [("Claims Adjuster",)]
         cursor.fetchone.side_effect = [
-            ("APPROVAL_PENDING",),  # Current claim status
-            (True,),                 # Assessment exists
-            (False,),                # No unresolved fraud flags
-            (42,),                   # New decision ID
-        ]
+    ("APPROVAL_PENDING",),  # Current claim status
+    (False,),                # Supervisor rule not triggered
+    (True,),                 # Assessment exists
+    (False,),                # No unresolved fraud flags
+    (42,),                   # New decision ID
+]
 
         result = record_claim_decision(
             1, 2, "APPROVED", "  Repairs approved  ",

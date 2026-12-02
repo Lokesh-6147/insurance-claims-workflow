@@ -10,6 +10,8 @@ def setup_claim_database(
     mock_get_connection,
     roles,
     existing_approvals=None,
+    supervisor_rule_triggered=False,
+    supervisor_rule_missing=False,
 ):
     mock_conn = MagicMock()
     mock_cursor = MagicMock()
@@ -30,6 +32,13 @@ def setup_claim_database(
             mock_cursor.fetchall.return_value = [
                 (role,) for role in roles
             ]
+        elif "FROM rule_evaluations" in sql:
+            if supervisor_rule_missing:
+                mock_cursor.fetchone.return_value = None
+            else:
+                mock_cursor.fetchone.return_value = (
+                    supervisor_rule_triggered,
+                )
 
         elif "SELECT EXISTS" in sql and "assessments" in sql:
             mock_cursor.fetchone.return_value = (True,)
@@ -323,3 +332,94 @@ def test_different_second_supervisor_completes_high_value_approval(
 
     assert len(claim_updates) == 1
     assert claim_updates[0].args[1][0] == "APPROVED"
+
+
+@patch("services.claim_service.get_db_connection")
+def test_adjuster_cannot_approve_when_supervisor_review_rule_triggered(
+    mock_get_connection,
+):
+    mock_cursor = setup_claim_database(
+        mock_get_connection,
+        ["Claims Adjuster"],
+        supervisor_rule_triggered=True,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="business rules require a Claims Supervisor",
+    ):
+        record_claim_decision(
+            claim_id=99,
+            approver_id=3,
+            decision="APPROVED",
+            reason="Supervisor review required.",
+            approved_amount="5000",
+        )
+
+    decision_inserts = [
+        call
+        for call in mock_cursor.execute.call_args_list
+        if "INSERT INTO claim_decisions" in call.args[0]
+    ]
+
+    assert decision_inserts == []
+
+
+@patch("services.claim_service.get_db_connection")
+def test_supervisor_can_approve_when_supervisor_review_rule_triggered(
+    mock_get_connection,
+):
+    mock_cursor = setup_claim_database(
+        mock_get_connection,
+        ["Claims Supervisor"],
+        supervisor_rule_triggered=True,
+    )
+
+    decision_id = record_claim_decision(
+        claim_id=99,
+        approver_id=4,
+        decision="APPROVED",
+        reason="Supervisor approved as required by business rules.",
+        approved_amount="5000",
+    )
+
+    assert decision_id == 123
+
+    decision_inserts = [
+        call
+        for call in mock_cursor.execute.call_args_list
+        if "INSERT INTO claim_decisions" in call.args[0]
+    ]
+
+    assert len(decision_inserts) == 1
+
+
+@patch("services.claim_service.get_db_connection")
+def test_approval_blocked_when_supervisor_rule_evaluation_missing(
+    mock_get_connection,
+):
+    mock_cursor = setup_claim_database(
+        mock_get_connection,
+        ["Claims Supervisor"],
+        supervisor_rule_missing=True,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Supervisor review rule evaluation is missing",
+    ):
+        record_claim_decision(
+            claim_id=99,
+            approver_id=4,
+            decision="APPROVED",
+            reason="Testing missing supervisor rule evaluation.",
+            approved_amount="5000",
+        )
+
+    decision_inserts = [
+        call
+        for call in mock_cursor.execute.call_args_list
+        if "INSERT INTO claim_decisions" in call.args[0]
+    ]
+
+    assert decision_inserts == []

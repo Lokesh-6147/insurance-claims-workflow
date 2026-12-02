@@ -822,7 +822,33 @@ def record_claim_decision(
                 )
 
             is_supervisor = "Claims Supervisor" in roles
+            if decision == "APPROVED":
+                # Enforce the saved supervisor-review rule for this claim.
+                cur.execute(
+                    """
+                    SELECT re.triggered
+                    FROM rule_evaluations AS re
+                    JOIN rules AS r ON r.rule_id = re.rule_id
+                    WHERE re.claim_id = %s
+                      AND r.rule_code = 'SUPERVISOR_REVIEW_LIMIT'
+                    ORDER BY re.evaluated_at DESC, re.evaluation_id DESC
+                    LIMIT 1;
+                    """,
+                    (claim_id,),
+                )
+                supervisor_rule = cur.fetchone()
 
+                if supervisor_rule is None:
+                    raise ValueError(
+                        "Supervisor review rule evaluation is missing; "
+                        "approval cannot proceed."
+                    )
+
+                if supervisor_rule[0] and not is_supervisor:
+                    raise ValueError(
+                        "The claim's business rules require a "
+                        "Claims Supervisor to approve it."
+                    )
             if decision == "APPROVED":
                 if amount > Decimal("10000") and not is_supervisor:
                     raise ValueError(
