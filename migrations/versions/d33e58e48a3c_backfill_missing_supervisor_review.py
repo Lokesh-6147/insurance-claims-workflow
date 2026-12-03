@@ -1,7 +1,7 @@
 """Backfill missing supervisor review evaluations.
 
 Revision ID: d33e58e48a3c
-Revises: abfd522599ee
+Revises: 5fc842b96039
 """
 
 from typing import Sequence, Union
@@ -10,7 +10,7 @@ from alembic import op
 
 
 revision: str = "d33e58e48a3c"
-down_revision: Union[str, Sequence[str], None] = "abfd522599ee"
+down_revision: Union[str, Sequence[str], None] = "5fc842b96039"
 branch_labels = None
 depends_on = None
 

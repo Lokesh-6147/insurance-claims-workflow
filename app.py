@@ -77,6 +77,10 @@ from services.settlement_service import (
     close_settled_claim,
 )
 
+from services.reporting_service import (
+    get_management_report,
+)
+
 
 # ============================================================
 # APPLICATION CONFIGURATION
@@ -520,6 +524,63 @@ def staff_dashboard():
         return (
             "Staff dashboard could not be loaded. "
             "Please try again.",
+            500,
+        )
+
+
+# ============================================================
+# MANAGEMENT REPORTS
+# ============================================================
+
+@app.route("/staff/reports", methods=["GET"])
+@staff_required(
+    "Claims Officer",
+    "Claims Assessor",
+    "Claims Approver",
+    "System Administrator",
+    "Finance",
+)
+def management_reports_page():
+    """Display aggregate, read-only management reports."""
+
+    start_date = request.args.get("start_date", "").strip() or None
+    end_date = request.args.get("end_date", "").strip() or None
+
+    try:
+        parsed_start = date.fromisoformat(start_date) if start_date else None
+        parsed_end = date.fromisoformat(end_date) if end_date else None
+
+        if (
+            (start_date and parsed_start.isoformat() != start_date)
+            or (end_date and parsed_end.isoformat() != end_date)
+        ):
+            raise ValueError("Date must use YYYY-MM-DD format.")
+
+    except ValueError:
+        return "Invalid date. Use YYYY-MM-DD format.", 400
+
+    if parsed_start and parsed_end and parsed_start > parsed_end:
+        return "Start date cannot be after end date.", 400
+
+    try:
+        report = get_management_report(
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+        return render_template(
+            "management_reports.html",
+            staff_name=session.get("staff_name", "Staff Member"),
+            staff_roles=session.get("staff_roles", []),
+            report=report,
+            start_date=start_date or "",
+            end_date=end_date or "",
+        )
+
+    except Exception:
+        app.logger.exception("Failed to load management reports")
+        return (
+            "Management reports could not be loaded. Please try again.",
             500,
         )
 
