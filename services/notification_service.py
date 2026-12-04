@@ -67,7 +67,9 @@ def create_notification_delivery(event_id, recipient_email, notification_type):
     return row[0] if row else None
 
 
-def update_notification_delivery(notification_id, status, error=None):
+def update_notification_delivery(
+    notification_id, status, error=None, ses_message_id=None
+):
     """Update delivery status, attempt count, error details, and sent time."""
     if (
         not isinstance(notification_id, int)
@@ -82,6 +84,11 @@ def update_notification_delivery(notification_id, status, error=None):
     if error is not None:
         error = str(error)[:4000]
 
+    if ses_message_id is not None:
+        ses_message_id = str(ses_message_id)[:1000]
+        if status != "SENT":
+            raise ValueError("SES MessageId can only be stored for SENT deliveries.")
+
     with get_db_connection() as connection:
         row = connection.execute(
             """
@@ -94,11 +101,28 @@ def update_notification_delivery(notification_id, status, error=None):
                     WHEN %s = 'FAILED' THEN %s
                     ELSE last_error
                 END,
+                sending_started_at = CASE
+                    WHEN %s = 'SENDING' THEN CURRENT_TIMESTAMP
+                    WHEN %s IN ('SENT', 'FAILED') THEN NULL
+                    ELSE sending_started_at
+                END,
+                ses_message_id = CASE
+                    WHEN %s = 'SENT' THEN %s
+                    ELSE ses_message_id
+                END,
                 sent_at = CASE
                     WHEN %s = 'SENT' THEN CURRENT_TIMESTAMP
                     ELSE sent_at
                 END
             WHERE notification_id = %s
+              AND (
+                  delivery_status = 'SENDING'
+                  OR (
+                      delivery_status = 'REVIEW_REQUIRED'
+                      AND %s = 'SENT'
+                      AND %s IS NOT NULL
+                  )
+              )
             RETURNING notification_id
             """,
             (
@@ -108,7 +132,13 @@ def update_notification_delivery(notification_id, status, error=None):
                 status,
                 error,
                 status,
+                status,
+                status,
+                ses_message_id,
+                status,
                 notification_id,
+                status,
+                ses_message_id,
             ),
         ).fetchone()
 
@@ -142,15 +172,18 @@ def claim_notification_delivery(event_id, recipient_email, notification_type):
                     recipient_email,
                     notification_type,
                     delivery_status,
-                    attempt_count
+                    attempt_count,
+                    sending_started_at
                 )
-            VALUES (%s, %s, %s, 'SENDING', 1)
+            VALUES (%s, %s, %s, 'SENDING', 1, CURRENT_TIMESTAMP)
             ON CONFLICT
                 (event_id, recipient_email, notification_type)
             DO UPDATE SET
                 delivery_status = 'SENDING',
                 attempt_count = notification_deliveries.attempt_count + 1,
-                last_error = NULL
+                sending_started_at = CURRENT_TIMESTAMP,
+                last_error = NULL,
+                ses_message_id = NULL
             WHERE notification_deliveries.delivery_status = 'FAILED'
             RETURNING notification_id
             """,
@@ -158,3 +191,34 @@ def claim_notification_delivery(event_id, recipient_email, notification_type):
         ).fetchone()
 
     return row[0] if row else None
+
+
+def mark_stale_notification_deliveries_for_review(timeout_minutes):
+    """Move stale SENDING deliveries to manual review without resending."""
+    if (
+        not isinstance(timeout_minutes, int)
+        or isinstance(timeout_minutes, bool)
+        or timeout_minutes <= 0
+    ):
+        raise ValueError("Notification timeout must be a positive integer.")
+
+    with get_db_connection() as connection:
+        rows = connection.execute(
+            """
+            UPDATE notification_deliveries
+            SET delivery_status = 'REVIEW_REQUIRED',
+                last_error = COALESCE(
+                    last_error,
+                    'Delivery outcome is unknown; manual review required.'
+                )
+            WHERE delivery_status = 'SENDING'
+              AND sending_started_at IS NOT NULL
+              AND sending_started_at < (
+                  CURRENT_TIMESTAMP - (%s * INTERVAL '1 minute')
+              )
+            RETURNING notification_id
+            """,
+            (timeout_minutes,),
+        ).fetchall()
+
+    return len(rows)

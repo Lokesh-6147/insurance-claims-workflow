@@ -28,6 +28,7 @@ def test_submitted_claim_sends_email_and_marks_sent(
         "claim_number": "CLM-2026-000012",
     }
     mock_create.return_value = 42
+    mock_send.return_value = "ses-message-123"
 
     result = handle_claim_notification(submitted_event())
 
@@ -40,7 +41,7 @@ def test_submitted_claim_sends_email_and_marks_sent(
     )
     mock_send.assert_called_once()
     assert mock_update.call_args_list == [
-    call(42, "SENT")
+        call(42, "SENT", ses_message_id="ses-message-123")
     ]
 
 @patch("services.claim_notification_handler.send_email")
