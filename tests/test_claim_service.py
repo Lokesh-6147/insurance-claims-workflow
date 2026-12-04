@@ -542,7 +542,7 @@ def test_create_claim_assessment_rejects_ineligible_claim_status():
     with patch("services.claim_service.get_db_connection") as mock_db:
         connection = mock_db.return_value.__enter__.return_value
         cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.return_value = ("SETTLED",)
+        cursor.fetchone.return_value = ("SETTLED", 5000.00)
 
         with pytest.raises(
             ValueError, match="not currently eligible for assessment"
@@ -863,7 +863,7 @@ def test_create_claim_assessment_routes_approval_recommendation():
         # First fetch returns the claim's current status.
         # Second fetch returns the newly created assessment ID.
         cursor.fetchone.side_effect = [
-            ("SUBMITTED",),
+            ("SUBMITTED", 5000.00),
             (42,),
 	    (False,),
         ]
@@ -915,7 +915,7 @@ def test_create_claim_assessment_routes_rejection_recommendation():
         cursor = connection.cursor.return_value.__enter__.return_value
 
         cursor.fetchone.side_effect = [
-            ("SUBMITTED",),
+            ("SUBMITTED", 5000.00),
             (43,),
 	    (False,),
         ]
@@ -962,7 +962,7 @@ def test_create_claim_assessment_routes_more_information():
         cursor = connection.cursor.return_value.__enter__.return_value
 
         cursor.fetchone.side_effect = [
-            ("SUBMITTED",),
+            ("SUBMITTED", 5000.00),
             (44,),
 	    (False,),
         ]
@@ -1009,7 +1009,7 @@ def test_create_claim_assessment_reuses_existing_connection():
     cursor = connection.cursor.return_value.__enter__.return_value
 
     cursor.fetchone.side_effect = [
-        ("SUBMITTED",),
+        ("SUBMITTED", 5000.00),
         (45,),
 	(False,),
     ]

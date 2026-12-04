@@ -538,7 +538,7 @@ def create_claim_assessment(
             # Lock the claim while the assessment is processed.
             cur.execute(
                 """
-                SELECT status
+                SELECT status, claimed_amount
                 FROM claims
                 WHERE claim_id = %s
                 FOR UPDATE;
@@ -551,6 +551,7 @@ def create_claim_assessment(
                 raise ValueError("Claim not found.")
 
             previous_status = claim[0]
+            claimed_amount = Decimal(str(claim[1]))
 
             allowed_statuses = {
                 "SUBMITTED",
@@ -605,9 +606,103 @@ def create_claim_assessment(
 
             has_unresolved_fraud_flags = cur.fetchone()[0]
 
-            # Fraud review takes priority over the assessor's recommendation.
+            auto_approved = False
+            system_approval_reason = (
+                "Automatically approved by the system: the original "
+                "claimed amount and estimated repair cost are within "
+                "the saved AUTO_APPROVE_LIMIT; supervisor review is "
+                "not required; and no unresolved fraud flags exist."
+            )
+
+            # Consider auto-approval only for an approval recommendation
+            # when no unresolved fraud flags exist.
+            if (
+                recommendation == "RECOMMEND_APPROVAL"
+                and not has_unresolved_fraud_flags
+            ):
+                cur.execute(
+                    """
+                    SELECT DISTINCT ON (r.rule_code)
+                        r.rule_code,
+                        re.triggered,
+                        re.evaluated_value
+                    FROM rule_evaluations AS re
+                    JOIN rules AS r ON r.rule_id = re.rule_id
+                    WHERE re.claim_id = %s
+                      AND r.rule_code IN (
+                          'AUTO_APPROVE_LIMIT',
+                          'SUPERVISOR_REVIEW_LIMIT'
+                      )
+                    ORDER BY
+                        r.rule_code,
+                        re.evaluated_at DESC,
+                        re.evaluation_id DESC;
+                    """,
+                    (claim_id,),
+                )
+
+                saved_evaluations = {
+                    row[0]: (row[1], row[2])
+                    for row in cur.fetchall()
+                }
+                auto_evaluation = saved_evaluations.get(
+                    "AUTO_APPROVE_LIMIT"
+                )
+                supervisor_evaluation = saved_evaluations.get(
+                    "SUPERVISOR_REVIEW_LIMIT"
+                )
+
+                if (
+                    auto_evaluation is not None
+                    and supervisor_evaluation is not None
+                    and auto_evaluation[0] is True
+                    and supervisor_evaluation[0] is False
+                    and auto_evaluation[1] is not None
+                ):
+                    auto_limit = Decimal(str(auto_evaluation[1]))
+
+                    if (
+                        claimed_amount <= auto_limit
+                        and repair_cost <= auto_limit
+                    ):
+                        cur.execute(
+                            """
+                            SELECT EXISTS (
+                                SELECT 1
+                                FROM claim_decisions
+                                WHERE claim_id = %s
+                            );
+                            """,
+                            (claim_id,),
+                        )
+
+                        has_existing_decision = cur.fetchone()[0]
+
+                        if not has_existing_decision:
+                            cur.execute(
+                                """
+                                INSERT INTO claim_decisions (
+                                    claim_id,
+                                    approver_id,
+                                    decision,
+                                    reason,
+                                    approved_amount
+                                )
+                                VALUES (%s, NULL, 'APPROVED', %s, %s);
+                                """,
+                                (
+                                    claim_id,
+                                    system_approval_reason,
+                                    repair_cost,
+                                ),
+                            )
+                            auto_approved = True
+
+            # Fraud review takes priority over automatic approval.
             if has_unresolved_fraud_flags:
                 new_status = "UNDER_REVIEW"
+            elif auto_approved:
+                new_status = "APPROVED"
             elif recommendation in {
                 "RECOMMEND_APPROVAL",
                 "RECOMMEND_REJECTION",
@@ -643,17 +738,24 @@ def create_claim_assessment(
                         claim_id,
                         previous_status,
                         new_status,
-                        assessor_id,
-                        "Claim status updated after assessment: "
-                        + recommendation,
+                        None if auto_approved else assessor_id,
+                        (
+                            system_approval_reason
+                            if auto_approved
+                            else (
+                                "Claim status updated after assessment: "
+                                + recommendation
+                            )
+                        ),
                     ),
                 )
 
                 # Complete the SLA for the previous stage.
                 complete_sla(claim_id, previous_status, conn)
 
-                # Start the SLA for the new stage.
-                start_sla(claim_id, new_status, conn)
+                # Auto-approved claims skip the approval-pending stage.
+                if not auto_approved:
+                    start_sla(claim_id, new_status, conn)
 
     return assessment_id
 
