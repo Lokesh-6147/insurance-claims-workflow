@@ -1,5 +1,5 @@
 
-from unittest.mock import patch
+from unittest.mock import patch, call
 from decimal import Decimal
 
 import pytest
@@ -1102,3 +1102,394 @@ def test_register_claim_success_creates_claim_and_outbox_event():
         "INSERT INTO event_outbox" in sql
         for sql in sql_statements
     )
+
+
+def test_create_claim_assessment_automatically_approves_eligible_claim():
+    with patch("services.claim_service.get_db_connection") as mock_db, \
+         patch("services.claim_service.complete_sla") as mock_complete_sla, \
+         patch("services.claim_service.start_sla") as mock_start_sla:
+
+        connection = mock_db.return_value.__enter__.return_value
+        cursor = connection.cursor.return_value.__enter__.return_value
+
+        cursor.fetchone.side_effect = [
+            ("SUBMITTED", Decimal("800.00")),  # Claim status and amount
+            (42,),                              # Assessment ID
+            (False,),                           # No unresolved fraud flags
+            (False,),                           # No existing decision
+        ]
+
+        cursor.fetchall.return_value = [
+            ("AUTO_APPROVE_LIMIT", True, Decimal("1000.00")),
+            ("SUPERVISOR_REVIEW_LIMIT", False, Decimal("25000.00")),
+        ]
+
+        assessment_id = create_claim_assessment(
+            claim_id=101,
+            assessor_id=2,
+            damage_description="Minor vehicle damage",
+            estimated_repair_cost="700.00",
+            recommendation="RECOMMEND_APPROVAL",
+            assessment_notes="Repair cost is within the auto-approval limit",
+        )
+
+        assert assessment_id == 42
+
+        decision_call = next(
+            call for call in cursor.execute.call_args_list
+            if "INSERT INTO claim_decisions" in call.args[0]
+        )
+
+        assert decision_call.args[1] == (
+            101,
+            (
+                "Automatically approved by the system: the original "
+                "claimed amount and estimated repair cost are within "
+                "the saved AUTO_APPROVE_LIMIT; supervisor review is "
+                "not required; and no unresolved fraud flags exist."
+            ),
+            Decimal("700.00"),
+        )
+
+        update_call = next(
+            call for call in cursor.execute.call_args_list
+            if "UPDATE claims" in call.args[0]
+        )
+        assert update_call.args[1] == ("APPROVED", 101)
+
+        history_call = next(
+            call for call in cursor.execute.call_args_list
+            if "INSERT INTO claim_status_history" in call.args[0]
+        )
+        assert history_call.args[1][0:4] == (
+            101, "SUBMITTED", "APPROVED", None
+        )
+
+        mock_complete_sla.assert_called_once_with(
+            101, "SUBMITTED", connection
+        )
+        mock_start_sla.assert_not_called()
+
+
+def test_create_claim_assessment_does_not_auto_approve_above_limit():
+    with patch("services.claim_service.get_db_connection") as mock_db, \
+         patch("services.claim_service.complete_sla") as mock_complete_sla, \
+         patch("services.claim_service.start_sla") as mock_start_sla:
+
+        connection = mock_db.return_value.__enter__.return_value
+        cursor = connection.cursor.return_value.__enter__.return_value
+
+        cursor.fetchone.side_effect = [
+            ("SUBMITTED", Decimal("1200.00")),
+            (43,),
+            (False,),
+        ]
+
+        cursor.fetchall.return_value = [
+            ("AUTO_APPROVE_LIMIT", False, Decimal("1000.00")),
+            ("SUPERVISOR_REVIEW_LIMIT", False, Decimal("25000.00")),
+        ]
+
+        assessment_id = create_claim_assessment(
+            claim_id=102,
+            assessor_id=2,
+            damage_description="Vehicle damage above auto-approval limit",
+            estimated_repair_cost="1100.00",
+            recommendation="RECOMMEND_APPROVAL",
+            assessment_notes="Amount exceeds the automatic approval limit",
+        )
+
+        assert assessment_id == 43
+
+        executed_sql = [
+            call.args[0]
+            for call in cursor.execute.call_args_list
+        ]
+
+        assert not any(
+            "INSERT INTO claim_decisions" in sql
+            for sql in executed_sql
+        )
+
+        update_call = next(
+            call for call in cursor.execute.call_args_list
+            if "UPDATE claims" in call.args[0]
+        )
+        assert update_call.args[1] == ("APPROVAL_PENDING", 102)
+
+        mock_complete_sla.assert_called_once_with(
+            102, "SUBMITTED", connection
+        )
+        mock_start_sla.assert_called_once_with(
+            102, "APPROVAL_PENDING", connection
+        )
+
+
+def test_create_claim_assessment_blocks_auto_approval_for_unresolved_fraud():
+    with patch("services.claim_service.get_db_connection") as mock_db, \
+         patch("services.claim_service.complete_sla") as mock_complete_sla, \
+         patch("services.claim_service.start_sla") as mock_start_sla:
+
+        connection = mock_db.return_value.__enter__.return_value
+        cursor = connection.cursor.return_value.__enter__.return_value
+
+        cursor.fetchone.side_effect = [
+            ("SUBMITTED", Decimal("800.00")),
+            (44,),
+            (True,),  # Unresolved fraud flags exist
+        ]
+
+        assessment_id = create_claim_assessment(
+            claim_id=103,
+            assessor_id=2,
+            damage_description="Vehicle damage under auto-approval limit",
+            estimated_repair_cost="700.00",
+            recommendation="RECOMMEND_APPROVAL",
+            assessment_notes="Fraud review is still pending",
+        )
+
+        assert assessment_id == 44
+
+        executed_sql = [
+            call.args[0]
+            for call in cursor.execute.call_args_list
+        ]
+
+        assert not any(
+            "INSERT INTO claim_decisions" in sql
+            for sql in executed_sql
+        )
+
+        update_call = next(
+            call for call in cursor.execute.call_args_list
+            if "UPDATE claims" in call.args[0]
+        )
+        assert update_call.args[1] == ("UNDER_REVIEW", 103)
+
+        mock_complete_sla.assert_called_once_with(
+            103, "SUBMITTED", connection
+        )
+        mock_start_sla.assert_called_once_with(
+            103, "UNDER_REVIEW", connection
+        )
+
+
+def test_create_claim_assessment_blocks_auto_approval_when_supervisor_review_required():
+    with patch("services.claim_service.get_db_connection") as mock_db, \
+         patch("services.claim_service.complete_sla") as mock_complete_sla, \
+         patch("services.claim_service.start_sla") as mock_start_sla:
+
+        connection = mock_db.return_value.__enter__.return_value
+        cursor = connection.cursor.return_value.__enter__.return_value
+
+        cursor.fetchone.side_effect = [
+            ("SUBMITTED", Decimal("800.00")),
+            (45,),
+            (False,),  # No unresolved fraud flags
+        ]
+
+        cursor.fetchall.return_value = [
+            ("AUTO_APPROVE_LIMIT", True, Decimal("1000.00")),
+            ("SUPERVISOR_REVIEW_LIMIT", True, Decimal("500.00")),
+        ]
+
+        assessment_id = create_claim_assessment(
+            claim_id=104,
+            assessor_id=2,
+            damage_description="Vehicle damage requiring supervisor review",
+            estimated_repair_cost="700.00",
+            recommendation="RECOMMEND_APPROVAL",
+            assessment_notes="Supervisor review is required",
+        )
+
+        assert assessment_id == 45
+
+        executed_sql = [
+            call.args[0]
+            for call in cursor.execute.call_args_list
+        ]
+
+        assert not any(
+            "INSERT INTO claim_decisions" in sql
+            for sql in executed_sql
+        )
+
+        update_call = next(
+            call for call in cursor.execute.call_args_list
+            if "UPDATE claims" in call.args[0]
+        )
+        assert update_call.args[1] == ("APPROVAL_PENDING", 104)
+
+        mock_complete_sla.assert_called_once_with(
+            104, "SUBMITTED", connection
+        )
+        mock_start_sla.assert_called_once_with(
+            104, "APPROVAL_PENDING", connection
+        )
+
+
+def test_create_claim_assessment_does_not_auto_approve_when_supervisor_rule_evaluation_is_missing():
+    with patch("services.claim_service.get_db_connection") as mock_db, \
+         patch("services.claim_service.complete_sla") as mock_complete_sla, \
+         patch("services.claim_service.start_sla") as mock_start_sla:
+
+        connection = mock_db.return_value.__enter__.return_value
+        cursor = connection.cursor.return_value.__enter__.return_value
+
+        cursor.fetchone.side_effect = [
+            ("SUBMITTED", Decimal("800.00")),
+            (46,),
+            (False,),  # No unresolved fraud flags
+        ]
+
+        cursor.fetchall.return_value = [
+            ("AUTO_APPROVE_LIMIT", True, Decimal("1000.00")),
+            # Required SUPERVISOR_REVIEW_LIMIT evaluation is missing
+        ]
+
+        assessment_id = create_claim_assessment(
+            claim_id=105,
+            assessor_id=2,
+            damage_description="Vehicle damage under auto-approval limit",
+            estimated_repair_cost="700.00",
+            recommendation="RECOMMEND_APPROVAL",
+            assessment_notes="Supervisor rule evaluation is missing",
+        )
+
+        assert assessment_id == 46
+
+        executed_sql = [
+            call.args[0]
+            for call in cursor.execute.call_args_list
+        ]
+
+        assert not any(
+            "INSERT INTO claim_decisions" in sql
+            for sql in executed_sql
+        )
+
+        update_call = next(
+            call for call in cursor.execute.call_args_list
+            if "UPDATE claims" in call.args[0]
+        )
+        assert update_call.args[1] == ("APPROVAL_PENDING", 105)
+
+        mock_complete_sla.assert_called_once_with(
+            105, "SUBMITTED", connection
+        )
+        mock_start_sla.assert_called_once_with(
+            105, "APPROVAL_PENDING", connection
+        )
+
+
+def test_create_claim_assessment_does_not_auto_approve_when_repair_cost_exceeds_limit():
+    with patch("services.claim_service.get_db_connection") as mock_db, \
+         patch("services.claim_service.complete_sla") as mock_complete_sla, \
+         patch("services.claim_service.start_sla") as mock_start_sla:
+
+        connection = mock_db.return_value.__enter__.return_value
+        cursor = connection.cursor.return_value.__enter__.return_value
+
+        cursor.fetchone.side_effect = [
+            ("SUBMITTED", Decimal("800.00")),
+            (47,),
+            (False,),  # No unresolved fraud flags
+            (False,),  # No existing claim decision
+        ]
+
+        cursor.fetchall.return_value = [
+            ("AUTO_APPROVE_LIMIT", True, Decimal("1000.00")),
+            ("SUPERVISOR_REVIEW_LIMIT", False, Decimal("25000.00")),
+        ]
+
+        assessment_id = create_claim_assessment(
+            claim_id=106,
+            assessor_id=2,
+            damage_description="Repair cost exceeds auto-approval limit",
+            estimated_repair_cost="1200.00",
+            recommendation="RECOMMEND_APPROVAL",
+            assessment_notes="Repair cost is above the automatic approval limit",
+        )
+
+        assert assessment_id == 47
+
+        executed_sql = [
+            call.args[0]
+            for call in cursor.execute.call_args_list
+        ]
+
+        assert not any(
+            "INSERT INTO claim_decisions" in sql
+            for sql in executed_sql
+        )
+
+        update_call = next(
+            call for call in cursor.execute.call_args_list
+            if "UPDATE claims" in call.args[0]
+        )
+        assert update_call.args[1] == ("APPROVAL_PENDING", 106)
+
+        mock_complete_sla.assert_called_once_with(
+            106, "SUBMITTED", connection
+        )
+        mock_start_sla.assert_called_once_with(
+            106, "APPROVAL_PENDING", connection
+        )
+
+
+def test_create_claim_assessment_auto_approves_when_both_amounts_equal_limit():
+    with patch("services.claim_service.get_db_connection") as mock_db, \
+         patch("services.claim_service.complete_sla") as mock_complete_sla, \
+         patch("services.claim_service.start_sla") as mock_start_sla:
+
+        connection = mock_db.return_value.__enter__.return_value
+        cursor = connection.cursor.return_value.__enter__.return_value
+
+        cursor.fetchone.side_effect = [
+            ("SUBMITTED", Decimal("1000.00")),
+            (48,),
+            (False,),  # No unresolved fraud flags
+            (False,),  # No existing claim decision
+        ]
+
+        cursor.fetchall.return_value = [
+            ("AUTO_APPROVE_LIMIT", True, Decimal("1000.00")),
+            ("SUPERVISOR_REVIEW_LIMIT", False, Decimal("25000.00")),
+        ]
+
+        assessment_id = create_claim_assessment(
+            claim_id=107,
+            assessor_id=2,
+            damage_description="Claim exactly at auto-approval limit",
+            estimated_repair_cost="1000.00",
+            recommendation="RECOMMEND_APPROVAL",
+            assessment_notes="Both amounts equal the configured limit",
+        )
+
+        assert assessment_id == 48
+
+        decision_call = next(
+            call for call in cursor.execute.call_args_list
+            if "INSERT INTO claim_decisions" in call.args[0]
+        )
+        assert decision_call.args[1] == (
+            107,
+            (
+                "Automatically approved by the system: the original "
+                "claimed amount and estimated repair cost are within "
+                "the saved AUTO_APPROVE_LIMIT; supervisor review is "
+                "not required; and no unresolved fraud flags exist."
+            ),
+            Decimal("1000.00"),
+        )
+
+        update_call = next(
+            call for call in cursor.execute.call_args_list
+            if "UPDATE claims" in call.args[0]
+        )
+        assert update_call.args[1] == ("APPROVED", 107)
+
+        mock_complete_sla.assert_called_once_with(
+            107, "SUBMITTED", connection
+        )
+        mock_start_sla.assert_not_called()
