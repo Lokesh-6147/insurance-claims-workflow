@@ -47,10 +47,14 @@ def handle_claim_notification(event):
     )
 
     try:
-        send_email(recipient["email"], subject, body)
+        ses_message_id = send_email(recipient["email"], subject, body)
     except Exception as exc:
         update_notification_delivery(notification_id, "FAILED", exc)
         raise
 
-    update_notification_delivery(notification_id, "SENT")
+    update_notification_delivery(
+        notification_id,
+        "SENT",
+        ses_message_id=ses_message_id,
+    )
     return True
