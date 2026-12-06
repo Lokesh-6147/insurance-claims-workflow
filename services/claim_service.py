@@ -660,10 +660,15 @@ def create_claim_assessment(
                     and auto_evaluation[1] is not None
                 ):
                     auto_limit = Decimal(str(auto_evaluation[1]))
+                    financial_ceiling = Decimal("10000.00")
+                    effective_auto_limit = min(
+                        auto_limit,
+                        financial_ceiling,
+                    )
 
                     if (
-                        claimed_amount <= auto_limit
-                        and repair_cost <= auto_limit
+                        claimed_amount <= effective_auto_limit
+                        and repair_cost <= effective_auto_limit
                     ):
                         cur.execute(
                             """
