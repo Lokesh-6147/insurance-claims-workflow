@@ -885,7 +885,7 @@ def record_claim_decision(
             # Lock the claim to prevent concurrent decisions.
             cur.execute(
                 """
-                SELECT status
+                SELECT status, claimed_amount
                 FROM claims
                 WHERE claim_id = %s
                 FOR UPDATE;
@@ -985,6 +985,39 @@ def record_claim_decision(
                 raise ValueError(
                     "An assessment is required before a decision."
                 )
+
+            # Approved settlement cannot exceed the claim or latest assessment.
+            if decision == "APPROVED":
+                claimed_amount = Decimal(str(claim[1]))
+
+                cur.execute(
+                    """
+                    SELECT estimated_repair_cost
+                    FROM assessments
+                    WHERE claim_id = %s
+                    ORDER BY assessed_at DESC, assessment_id DESC
+                    LIMIT 1;
+                    """,
+                    (claim_id,),
+                )
+                latest_assessment = cur.fetchone()
+
+                if latest_assessment is None:
+                    raise ValueError(
+                        "An assessment is required before approval."
+                    )
+
+                repair_cost = Decimal(str(latest_assessment[0]))
+
+                if amount > claimed_amount:
+                    raise ValueError(
+                        "The approval amount cannot exceed the claimed amount."
+                    )
+
+                if amount > repair_cost:
+                    raise ValueError(
+                        "The approval amount cannot exceed the latest assessed repair cost."
+                    )
 
             # Approval is blocked while fraud flags are unresolved.
             if decision == "APPROVED":

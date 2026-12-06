@@ -12,6 +12,8 @@ def setup_claim_database(
     existing_approvals=None,
     supervisor_rule_triggered=False,
     supervisor_rule_missing=False,
+    claimed_amount="200000",
+    repair_cost="200000",
 ):
     mock_conn = MagicMock()
     mock_cursor = MagicMock()
@@ -20,8 +22,16 @@ def setup_claim_database(
     mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
 
     def execute_side_effect(sql, params=None):
-        if "SELECT status" in sql:
-            mock_cursor.fetchone.return_value = ("APPROVAL_PENDING",)
+        if "SELECT status, claimed_amount" in sql:
+            mock_cursor.fetchone.return_value = (
+                "APPROVAL_PENDING",
+                Decimal(str(claimed_amount)),
+            )
+
+        elif "SELECT estimated_repair_cost" in sql:
+            mock_cursor.fetchone.return_value = (
+                Decimal(str(repair_cost)),
+            )
 
         elif "SELECT supervisor_id, approved_amount" in sql:
             mock_cursor.fetchall.return_value = (
@@ -423,3 +433,83 @@ def test_approval_blocked_when_supervisor_rule_evaluation_missing(
     ]
 
     assert decision_inserts == []
+
+
+@pytest.mark.parametrize(
+    "claimed_amount,repair_cost,approved_amount,error_message",
+    [
+        (
+            "4000",
+            "6000",
+            "5000",
+            "cannot exceed the claimed amount",
+        ),
+        (
+            "6000",
+            "4000",
+            "5000",
+            "cannot exceed the latest assessed repair cost",
+        ),
+    ],
+)
+@patch("services.claim_service.get_db_connection")
+def test_approval_cannot_exceed_claim_or_repair_cost(
+    mock_get_connection,
+    claimed_amount,
+    repair_cost,
+    approved_amount,
+    error_message,
+):
+    mock_cursor = setup_claim_database(
+        mock_get_connection,
+        ["Claims Supervisor"],
+        claimed_amount=claimed_amount,
+        repair_cost=repair_cost,
+    )
+
+    with pytest.raises(ValueError, match=error_message):
+        record_claim_decision(
+            claim_id=99,
+            approver_id=4,
+            decision="APPROVED",
+            reason="Testing approval amount limits.",
+            approved_amount=approved_amount,
+        )
+
+    decision_inserts = [
+        call
+        for call in mock_cursor.execute.call_args_list
+        if "INSERT INTO claim_decisions" in call.args[0]
+    ]
+
+    assert decision_inserts == []
+
+
+@patch("services.claim_service.get_db_connection")
+def test_approval_below_claim_and_repair_cost_is_allowed(
+    mock_get_connection,
+):
+    mock_cursor = setup_claim_database(
+        mock_get_connection,
+        ["Claims Supervisor"],
+        claimed_amount="10000",
+        repair_cost="8000",
+    )
+
+    decision_id = record_claim_decision(
+        claim_id=99,
+        approver_id=4,
+        decision="APPROVED",
+        reason="Approved below both financial limits.",
+        approved_amount="5000",
+    )
+
+    assert decision_id == 123
+
+    decision_insert = next(
+        call
+        for call in mock_cursor.execute.call_args_list
+        if "INSERT INTO claim_decisions" in call.args[0]
+    )
+
+    assert decision_insert.args[1][4] == Decimal("5000")

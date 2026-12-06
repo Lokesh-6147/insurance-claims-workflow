@@ -677,7 +677,7 @@ def test_record_claim_decision_rejects_ineligible_claim_status():
     with patch("services.claim_service.get_db_connection") as mock_db:
         connection = mock_db.return_value.__enter__.return_value
         cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.return_value = ("SUBMITTED",)
+        cursor.fetchone.return_value = ("SUBMITTED", Decimal("10000.00"))
 
         with pytest.raises(
             ValueError,
@@ -696,7 +696,7 @@ def test_record_claim_decision_rejects_claim_without_assessment():
         connection = mock_db.return_value.__enter__.return_value
         cursor = connection.cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [
-    ("APPROVAL_PENDING",),  # Current claim status
+    ("APPROVAL_PENDING", Decimal("10000.00")),  # Current claim status
     (False,),                # Supervisor rule not triggered
     (False,),                # Assessment does not exist
 ]
@@ -719,9 +719,10 @@ def test_record_claim_decision_blocks_approval_with_open_fraud_flags():
         connection = mock_db.return_value.__enter__.return_value
         cursor = connection.cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [
-    ("APPROVAL_PENDING",),  # Current claim status
+    ("APPROVAL_PENDING", Decimal("10000.00")),  # Current claim status
     (False,),                # Supervisor rule not triggered
     (True,),                 # Assessment exists
+    (Decimal("8000.00"),),  # Latest repair estimate
     (True,),                 # Open fraud flags exist
 ]
         cursor.fetchall.return_value = [("Claims Adjuster",)]
@@ -735,7 +736,7 @@ def test_record_claim_decision_blocks_approval_with_open_fraud_flags():
                 approved_amount="5000.00"
             )
 
-        assert cursor.execute.call_count == 5
+        assert cursor.execute.call_count == 6
 
 
 def test_record_claim_decision_successfully_approves_claim():
@@ -744,9 +745,10 @@ def test_record_claim_decision_successfully_approves_claim():
         cursor = connection.cursor.return_value.__enter__.return_value
         cursor.fetchall.return_value = [("Claims Adjuster",)]
         cursor.fetchone.side_effect = [
-    ("APPROVAL_PENDING",),  # Current claim status
+    ("APPROVAL_PENDING", Decimal("10000.00")),  # Current claim status
     (False,),                # Supervisor rule not triggered
     (True,),                 # Assessment exists
+    (Decimal("8000.00"),),  # Latest repair estimate
     (False,),                # No unresolved fraud flags
     (42,),                   # New decision ID
 ]
@@ -791,7 +793,7 @@ def test_record_claim_decision_successfully_rejects_claim():
         cursor = connection.cursor.return_value.__enter__.return_value
         cursor.fetchall.return_value = [("Claims Adjuster",)]
         cursor.fetchone.side_effect = [
-            ("APPROVAL_PENDING",),  # Current claim status
+            ("APPROVAL_PENDING", Decimal("10000.00")),  # Current claim status
             (True,),                 # Assessment exists
             (73,),                   # New decision ID
         ]
@@ -824,7 +826,7 @@ def test_record_claim_decision_requests_more_information():
         cursor = connection.cursor.return_value.__enter__.return_value
         cursor.fetchall.return_value = [("Claims Adjuster",)]
         cursor.fetchone.side_effect = [
-            ("APPROVAL_PENDING",),  # Current claim status
+            ("APPROVAL_PENDING", Decimal("10000.00")),  # Current claim status
             (True,),                 # Assessment exists
             (84,),                   # New decision ID
         ]
