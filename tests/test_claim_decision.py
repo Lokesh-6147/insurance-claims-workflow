@@ -19,10 +19,16 @@ def test_approval_is_blocked_when_fraud_flags_are_unresolved(
         if "SELECT r.role_name" in sql:
             mock_cursor.fetchall.return_value = [("Claims Supervisor",)]
         elif "SELECT status" in sql:
-            mock_cursor.fetchone.return_value = ("APPROVAL_PENDING",)
+            mock_cursor.fetchone.return_value = (
+                "APPROVAL_PENDING",
+                10000,
+            )
 
         elif "SELECT EXISTS" in sql and "assessments" in sql:
             mock_cursor.fetchone.return_value = (True,)
+
+        elif "SELECT estimated_repair_cost" in sql:
+            mock_cursor.fetchone.return_value = (8000,)
 
         elif "SELECT EXISTS" in sql and "fraud_flags" in sql:
             mock_cursor.fetchone.return_value = (True,)
@@ -72,10 +78,16 @@ def test_approval_is_allowed_when_no_unresolved_fraud_flags(
         if "SELECT r.role_name" in sql:
             mock_cursor.fetchall.return_value = [("Claims Supervisor",)]
         elif "SELECT status" in sql:
-            mock_cursor.fetchone.return_value = ("APPROVAL_PENDING",)
+            mock_cursor.fetchone.return_value = (
+                "APPROVAL_PENDING",
+                10000,
+            )
 
         elif "SELECT EXISTS" in sql and "assessments" in sql:
             mock_cursor.fetchone.return_value = (True,)
+
+        elif "SELECT estimated_repair_cost" in sql:
+            mock_cursor.fetchone.return_value = (8000,)
 
         elif "SELECT EXISTS" in sql and "fraud_flags" in sql:
             mock_cursor.fetchone.return_value = (False,)
