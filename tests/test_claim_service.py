@@ -1493,3 +1493,124 @@ def test_create_claim_assessment_auto_approves_when_both_amounts_equal_limit():
             107, "SUBMITTED", connection
         )
         mock_start_sla.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "claimed_amount,repair_cost",
+    [
+        ("12000.00", "9000.00"),
+        ("8000.00", "12000.00"),
+        ("12000.00", "12000.00"),
+    ],
+    ids=[
+        "claimed-amount-above-financial-ceiling",
+        "repair-cost-above-financial-ceiling",
+        "both-amounts-above-financial-ceiling",
+    ],
+)
+def test_create_claim_assessment_blocks_auto_approval_above_financial_ceiling(
+    claimed_amount,
+    repair_cost,
+):
+    with patch("services.claim_service.get_db_connection") as mock_db, \
+         patch("services.claim_service.complete_sla") as mock_complete_sla, \
+         patch("services.claim_service.start_sla") as mock_start_sla:
+
+        connection = mock_db.return_value.__enter__.return_value
+        cursor = connection.cursor.return_value.__enter__.return_value
+
+        cursor.fetchone.side_effect = [
+            ("SUBMITTED", Decimal(claimed_amount)),
+            (49,),
+            (False,),
+            (False,),
+        ]
+
+        cursor.fetchall.return_value = [
+            ("AUTO_APPROVE_LIMIT", True, Decimal("20000.00")),
+            ("SUPERVISOR_REVIEW_LIMIT", False, Decimal("25000.00")),
+        ]
+
+        assessment_id = create_claim_assessment(
+            claim_id=108,
+            assessor_id=2,
+            damage_description="Claim exceeds automatic financial authority",
+            estimated_repair_cost=repair_cost,
+            recommendation="RECOMMEND_APPROVAL",
+            assessment_notes="Configured auto limit exceeds financial ceiling",
+        )
+
+        assert assessment_id == 49
+
+        executed_sql = [
+            call.args[0]
+            for call in cursor.execute.call_args_list
+        ]
+
+        assert not any(
+            "INSERT INTO claim_decisions" in sql
+            for sql in executed_sql
+        )
+
+        update_call = next(
+            call for call in cursor.execute.call_args_list
+            if "UPDATE claims" in call.args[0]
+        )
+        assert update_call.args[1] == ("APPROVAL_PENDING", 108)
+
+        mock_complete_sla.assert_called_once_with(
+            108, "SUBMITTED", connection
+        )
+        mock_start_sla.assert_called_once_with(
+            108, "APPROVAL_PENDING", connection
+        )
+
+
+def test_create_claim_assessment_auto_approves_at_financial_ceiling():
+    with patch("services.claim_service.get_db_connection") as mock_db, \
+         patch("services.claim_service.complete_sla") as mock_complete_sla, \
+         patch("services.claim_service.start_sla") as mock_start_sla:
+
+        connection = mock_db.return_value.__enter__.return_value
+        cursor = connection.cursor.return_value.__enter__.return_value
+
+        cursor.fetchone.side_effect = [
+            ("SUBMITTED", Decimal("10000.00")),
+            (50,),
+            (False,),
+            (False,),
+        ]
+
+        cursor.fetchall.return_value = [
+            ("AUTO_APPROVE_LIMIT", True, Decimal("20000.00")),
+            ("SUPERVISOR_REVIEW_LIMIT", False, Decimal("25000.00")),
+        ]
+
+        assessment_id = create_claim_assessment(
+            claim_id=109,
+            assessor_id=2,
+            damage_description="Claim exactly at financial ceiling",
+            estimated_repair_cost="10000.00",
+            recommendation="RECOMMEND_APPROVAL",
+            assessment_notes="Both amounts equal the financial ceiling",
+        )
+
+        assert assessment_id == 50
+
+        decision_call = next(
+            call for call in cursor.execute.call_args_list
+            if "INSERT INTO claim_decisions" in call.args[0]
+        )
+        assert decision_call.args[1][0] == 109
+        assert decision_call.args[1][2] == Decimal("10000.00")
+
+        update_call = next(
+            call for call in cursor.execute.call_args_list
+            if "UPDATE claims" in call.args[0]
+        )
+        assert update_call.args[1] == ("APPROVED", 109)
+
+        mock_complete_sla.assert_called_once_with(
+            109, "SUBMITTED", connection
+        )
+        mock_start_sla.assert_not_called()
