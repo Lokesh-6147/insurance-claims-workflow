@@ -1,6 +1,7 @@
 
 """Business logic for insurance claim settlements."""
 
+import json
 import psycopg
 from decimal import Decimal, InvalidOperation
 from services.sla_service import start_sla, complete_sla
@@ -333,6 +334,35 @@ def process_payment(
                   "SETTLEMENT_PENDING",
                   conn,
               )
+
+
+            # Queue a customer notification after successful payment.
+            notification_payload = {
+                "event_type": "PAYMENT_RELEASED",
+                "claim": {
+                    "claim_id": claim_id,
+                    "status": "SETTLED",
+                },
+            }
+
+            cur.execute(
+                """
+                INSERT INTO event_outbox (
+                    aggregate_type,
+                    aggregate_id,
+                    event_type,
+                    payload
+                )
+                VALUES (%s, %s, %s, %s);
+                """,
+                (
+                    "CLAIM",
+                    claim_id,
+                    "PAYMENT_RELEASED",
+                    json.dumps(notification_payload),
+                ),
+            )
+
 
     return settlement_id
 def close_settled_claim(claim_id, closed_by=None):

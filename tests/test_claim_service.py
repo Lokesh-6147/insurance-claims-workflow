@@ -786,6 +786,18 @@ def test_record_claim_decision_successfully_approves_claim():
         1, "APPROVAL_PENDING", "APPROVED", 2, "Repairs approved"
     )
 
+    # Verify the approval notification is queued transactionally.
+    outbox_call = next(
+        call for call in cursor.execute.call_args_list
+        if "INSERT INTO event_outbox" in call.args[0]
+    )
+
+    assert outbox_call.args[1][0:3] == (
+        "CLAIM",
+        1,
+        "CLAIM_APPROVED",
+    )
+    assert '"event_type": "CLAIM_APPROVED"' in outbox_call.args[1][3]
 
 def test_record_claim_decision_successfully_rejects_claim():
     with patch("services.claim_service.get_db_connection") as mock_db:
@@ -818,7 +830,18 @@ def test_record_claim_decision_successfully_rejects_claim():
         1, "APPROVAL_PENDING", "REJECTED", 2,
         "Damage is not covered"
     )
+    # Verify the rejection notification is queued transactionally.
+    outbox_call = next(
+        call for call in cursor.execute.call_args_list
+        if "INSERT INTO event_outbox" in call.args[0]
+    )
 
+    assert outbox_call.args[1][0:3] == (
+        "CLAIM",
+        1,
+        "CLAIM_REJECTED",
+    )
+    assert '"event_type": "CLAIM_REJECTED"' in outbox_call.args[1][3]
 
 def test_record_claim_decision_requests_more_information():
     with patch("services.claim_service.get_db_connection") as mock_db:
@@ -852,7 +875,11 @@ def test_record_claim_decision_requests_more_information():
         1, "APPROVAL_PENDING", "UNDER_REVIEW", 2,
         "Please provide the repair invoice"
     )
-
+    # More-information requests must not send approval/rejection emails.
+    assert not any(
+        "INSERT INTO event_outbox" in call.args[0]
+        for call in cursor.execute.call_args_list
+    )
 
 def test_create_claim_assessment_routes_approval_recommendation():
     with patch("services.claim_service.get_db_connection") as mock_db, \

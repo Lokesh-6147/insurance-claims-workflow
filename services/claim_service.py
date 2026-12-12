@@ -320,6 +320,58 @@ def get_customer_claim_details(customer_id, claim_id):
         "updated_at": claim[11],
     }
 
+def get_customer_claim_status_history(customer_id, claim_id):
+    """
+    Return chronological status history for a claim owned by a customer.
+
+    Only customer-safe status fields are retrieved.
+    """
+
+    if (
+        not isinstance(customer_id, int)
+        or isinstance(customer_id, bool)
+        or customer_id <= 0
+    ):
+        raise ValueError("Invalid customer ID.")
+
+    if (
+        not isinstance(claim_id, int)
+        or isinstance(claim_id, bool)
+        or claim_id <= 0
+    ):
+        raise ValueError("Invalid claim ID.")
+
+    with get_db_connection() as connection:
+        history = connection.execute(
+            """
+            SELECT
+                h.previous_status,
+                h.new_status,
+                h.changed_at
+            FROM claim_status_history AS h
+            JOIN claims AS c
+                ON h.claim_id = c.claim_id
+            JOIN policies AS p
+                ON c.policy_id = p.policy_id
+            WHERE p.customer_id = %s
+              AND c.claim_id = %s
+            ORDER BY
+                h.changed_at ASC,
+                h.history_id ASC
+            """,
+            (customer_id, claim_id),
+        ).fetchall()
+
+    return [
+        {
+            "previous_status": row[0],
+            "new_status": row[1],
+            "changed_at": row[2],
+        }
+        for row in history
+    ]
+
+
 def get_staff_claim_queue():
     """Return claims for authorized staff to review."""
 
@@ -1153,5 +1205,41 @@ def record_claim_decision(
                     reason,
                 ),
             )
+
+
+            # Queue a customer notification for final approval or rejection.
+            if decision in ("APPROVED", "REJECTED"):
+                notification_event_type = (
+                    "CLAIM_APPROVED"
+                    if decision == "APPROVED"
+                    else "CLAIM_REJECTED"
+                )
+
+                notification_payload = {
+                    "event_type": notification_event_type,
+                    "claim": {
+                        "claim_id": claim_id,
+                        "status": new_status,
+                    },
+                }
+
+                cur.execute(
+                    """
+                    INSERT INTO event_outbox (
+                        aggregate_type,
+                        aggregate_id,
+                        event_type,
+                        payload
+                    )
+                    VALUES (%s, %s, %s, %s);
+                    """,
+                    (
+                        "CLAIM",
+                        claim_id,
+                        notification_event_type,
+                        json.dumps(notification_payload),
+                    ),
+                )
+
 
     return decision_id

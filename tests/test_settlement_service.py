@@ -55,7 +55,15 @@ def test_process_payment_success(mock_get_connection):
 
     assert len(claim_update_calls) == 1
     assert "status = 'SETTLED'" in claim_update_calls[0]
-
+    # Verify the payment notification is queued transactionally.
+    outbox_call = next(
+        call for call in mock_cursor.execute.call_args_list
+        if "INSERT INTO event_outbox" in call.args[0]
+    )
+    assert outbox_call.args[1][0:3] == (
+        "CLAIM", 1, "PAYMENT_RELEASED",
+    )
+    assert '"event_type": "PAYMENT_RELEASED"' in outbox_call.args[1][3]
 
 def test_process_payment_rejects_invalid_settlement_id():
     with pytest.raises(ValueError, match="valid settlement ID"):
@@ -171,7 +179,13 @@ def test_process_payment_rolls_back_when_claim_update_fails(
 
     mock_conn.rollback.assert_called_once()
     mock_conn.commit.assert_not_called()
-    
+
+
+    # A failed payment must not queue a notification.
+    assert not any(
+        "INSERT INTO event_outbox" in call.args[0]
+        for call in mock_cursor.execute.call_args_list
+    )
 @patch("services.settlement_service.get_db_connection")
 def test_create_settlement_handles_duplicate_constraint(
     mock_get_connection,

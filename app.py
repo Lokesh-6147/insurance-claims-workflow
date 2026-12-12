@@ -11,6 +11,7 @@ from flask import (
     redirect,
     url_for,
     g,
+    jsonify,
 )
 
 from flask_wtf.csrf import CSRFProtect
@@ -81,6 +82,15 @@ from services.reporting_service import (
     get_management_report,
 )
 
+from services.chatbot_service import (
+    get_customer_chat_context,
+    answer_customer_question,
+    resolve_customer_follow_up,
+    answer_customer_follow_up,
+    answer_claim_specific_question,
+)
+from services.chatbot_knowledge import get_trusted_knowledge
+from services.ollama_service import generate_chat_response
 
 # ============================================================
 # APPLICATION CONFIGURATION
@@ -1556,6 +1566,436 @@ def customer_dashboard():
             "Please try again.",
             500,
         )
+
+
+# ============================================================
+# CUSTOMER SUPPORT CHATBOT
+# ============================================================
+
+
+
+def _customer_is_asking_about_own_records(message):
+    """Identify questions that may require customer-specific data."""
+
+    if not isinstance(message, str):
+        return False
+
+    question = message.lower()
+
+    normalized_question = " ".join(question.split()).strip(
+        " \t\r\n?.!,;:"
+    )
+
+    # Ignore numbering added by chatbot example lists or copied questions.
+    first_token, separator, remaining = normalized_question.partition(" ")
+
+
+    while (
+        separator
+        and first_token[-1:] in {".", ")"}
+        and first_token.rstrip(".)").isdigit()
+    ):
+        normalized_question = remaining
+        first_token, separator, remaining = normalized_question.partition(" ")
+
+    general_claim_process_questions = {
+        "what happens when my claim is submitted",
+        "what happens after i submit my claim",
+        "what happens after submitting a claim",
+        "what happens after claim submission",
+        "what happens when a claim is submitted",
+    }
+
+    if normalized_question in general_claim_process_questions:
+        return False
+
+    personal_record_phrases = (
+        "my claim",
+        "my claims",
+        "my policy",
+        "my policies",
+        "my claim status",
+        "my policy status",
+        "my claim number",
+        "my policy number",
+        "my settlement",
+        "my payment",
+        "my insurance",
+        "my vehicle",
+        "my vehicles",
+        "claim status",
+        "claim number",
+        "policy number",
+        "claim progress",
+        "claim update",
+        "claim history",
+        "history of my claim",
+        "history of my claims",
+        "claim timeline",
+        "timeline of my claim",
+        "timeline of my claims",
+        "status history",
+        "status changes",
+        "stages has my claim gone through",
+        "when was my claim last updated",
+        "when was my claim updated",
+        "last update on my claim",
+        "latest update to my claim",
+        "claim progress history",
+        "my document",
+        "my documents",
+        "my uploaded",
+        "my police report",
+        "my repair estimate",
+        "my accident photo",
+        "document verification",
+        "documents pending",
+        "resubmission",
+        "resubmit",
+        "which documents",
+        "documents are pending",
+        "pending verification",
+        "uploaded documents",
+        "have i uploaded",
+        "police report verified",
+        "document resubmission",
+        "documents need resubmission",
+        "this claim",
+        "that claim",
+        "this one",
+        "that one",
+        "same claim",
+        "selected claim",
+    )
+
+    # A claim-number question must also retrieve customer records.
+    contains_claim_number = "clm-" in question
+
+    # Recognize requests for the customer's latest claims.
+    latest_claim_phrases = (
+        "latest claim",
+        "latest claims",
+        "most recent claim",
+        "most recent claims",
+        "newest claim",
+        "newest claims",
+    )
+
+    contains_latest_claim_request = (
+        any(
+            phrase in question
+            for phrase in latest_claim_phrases
+        )
+        and (
+            "my " in question
+            or " me " in f" {question} "
+        )
+    )
+
+    return (
+        contains_claim_number
+        or contains_latest_claim_request
+        or any(
+            phrase in question
+            for phrase in personal_record_phrases
+        )
+    )
+
+
+
+
+@app.route(
+    "/api/chatbot/message",
+    methods=["POST"],
+)
+def chatbot_message():
+
+    # Only authenticated customers can use this endpoint.
+    customer_id = session.get("customer_id")
+
+    if not customer_id:
+        return jsonify({
+            "success": False,
+            "error": "Please sign in to use customer support.",
+        }), 401
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({
+            "success": False,
+            "error": "Invalid request. Please send a valid message.",
+        }), 400
+
+    message = data.get("message")
+
+    if not isinstance(message, str) or not message.strip():
+        return jsonify({
+            "success": False,
+            "error": "Please enter a message.",
+        }), 400
+
+    message = message.strip()
+
+    if len(message) > 2000:
+        return jsonify({
+            "success": False,
+            "error": (
+                "Your message must be 2000 characters or fewer."
+            ),
+        }), 400
+
+    # Accept only server-issued topic values from the previous response.
+    allowed_topics = {
+        "claim_status",
+        "claim_history",
+        "claim_delay",
+        "documents",
+        "policy",
+        "general_faq",
+    }
+
+    previous_topic = data.get("previous_topic")
+
+    if (
+       not isinstance(previous_topic, str)
+       or previous_topic not in allowed_topics
+    ):
+       previous_topic = None
+    previous_claim_number = data.get("previous_claim_number")
+
+    if (
+       not isinstance(previous_claim_number, str)
+       or len(previous_claim_number) > 64
+    ):
+       previous_claim_number = None
+
+    response_claim_number = None
+    try:
+        # Check whether this message is a follow-up.
+        follow_up_topic = None
+
+        if previous_topic:
+            follow_up_topic = resolve_customer_follow_up(
+                message,
+                previous_topic,
+            )
+
+        if follow_up_topic in {
+            "claim_status",
+            "claim_history",
+            "claim_delay",
+            "documents",
+            "policy",
+        }:
+            # Always retrieve fresh records for the authenticated customer.
+            customer_context = get_customer_chat_context(
+                customer_id
+            )
+
+            claim_answer, selected_claim_number = (
+                answer_claim_specific_question(
+                    customer_context,
+                    message,
+                    previous_claim_number,
+                )
+            )
+
+            if claim_answer is not None:
+                answer = claim_answer
+                response_claim_number = selected_claim_number
+            else:
+                answer = answer_customer_follow_up(
+                    follow_up_topic,
+                    customer_context,
+                    message,
+                )
+                response_claim_number = None
+
+            if answer is None:
+                answer = (
+                    "I could not resolve that follow-up. "
+                    "Please ask your question with a little more detail."
+                )
+
+            response_topic = follow_up_topic
+
+        elif _customer_is_asking_about_own_records(message):
+
+            customer_context = get_customer_chat_context(
+                customer_id
+            )
+
+
+            claim_answer, selected_claim_number = (
+                answer_claim_specific_question(
+                    customer_context,
+                    message,
+                    previous_claim_number,
+                )
+            )
+
+            if claim_answer is not None:
+                answer = claim_answer
+                response_claim_number = selected_claim_number
+            else:
+                answer = answer_customer_question(
+                    message,
+                    customer_context,
+                )
+                response_claim_number = None
+
+
+            if answer is None:
+                answer = (
+                    "I can help with your policy and claim information. "
+                    "Please ask a more specific question, such as "
+                    "'What is my policy number?' or "
+                    "'What is my claim status?'"
+                )
+
+
+            # Identify the topic so the next follow-up can use it.
+            normalized_message = " ".join(message.lower().split())
+
+            if (
+                (
+                    "clm-" in normalized_message
+                    and any(
+                        term in normalized_message
+                        for term in (
+                            "pending",
+                            "delay",
+                            "delayed",
+                            "taking so long",
+                            "taking longer",
+                            "not been processed",
+                            "not been settled",
+                        )
+                    )
+                )
+                or any(
+                    phrase in normalized_message
+                    for phrase in (
+                        "why is my claim taking so long",
+                        "why are my claims taking so long",
+                        "why is my claim delayed",
+                        "why are my claims delayed",
+                        "why is my claim taking longer",
+                        "what is causing the delay in my claim",
+                        "what is causing a delay in my claim",
+                        "what is delaying my claim",
+                        "why has my claim not been processed",
+                        "why has my claim not been settled",
+                        "why is my claim still pending",
+                    )
+                )
+            ):
+                response_topic = "claim_delay"
+
+            elif any(
+                phrase in normalized_message
+                for phrase in (
+                    "document",
+                    "police report",
+                    "repair estimate",
+                    "accident photo",
+                    "resubmission",
+                    "uploaded",
+                )
+            ):
+                response_topic = "documents"
+
+            elif any(
+                phrase in normalized_message
+                for phrase in (
+                    "policy",
+                    "premium",
+                    "coverage",
+                )
+            ):
+                response_topic = "policy"
+
+            elif any(
+                phrase in normalized_message
+                for phrase in (
+                    "claim history",
+                    "history of my claim",
+                    "history of my claims",
+                    "claim timeline",
+                    "timeline of my claim",
+                    "timeline of my claims",
+                    "status history",
+                    "status changes",
+                    "stages has my claim gone through",
+                    "when was my claim last updated",
+                    "when was my claim updated",
+                    "last update on my claim",
+                    "latest update to my claim",
+                    "claim progress history",
+                )
+            ):
+                response_topic = "claim_history"
+
+            elif any(
+                phrase in normalized_message
+                for phrase in (
+                    "claim",
+                    "claims",
+                )
+            ):
+                response_topic = "claim_status"
+
+
+            else:
+                response_topic = "general_faq"
+
+        else:
+            # General insurance questions use trusted FAQs and Ollama.
+            trusted_knowledge = get_trusted_knowledge(message)
+
+            answer = generate_chat_response(
+                message,
+                trusted_knowledge=trusted_knowledge,
+                customer_context=None,
+            )
+
+            response_topic = "general_faq"
+
+
+        return jsonify({
+            "success": True,
+            "answer": answer,
+            "context_topic": response_topic,
+            "context_claim_number": response_claim_number,
+        }), 200
+
+
+    except RuntimeError:
+        app.logger.exception(
+            "Chatbot AI service unavailable"
+        )
+
+        return jsonify({
+            "success": False,
+            "error": (
+                "Customer support is temporarily unavailable. "
+                "Please try again later."
+            ),
+        }), 503
+
+    except Exception:
+        app.logger.exception(
+            "Unexpected chatbot request failure"
+        )
+
+        return jsonify({
+            "success": False,
+            "error": (
+                "Something went wrong. "
+                "Please try again later."
+            ),
+        }), 500
 
 
 # ============================================================
