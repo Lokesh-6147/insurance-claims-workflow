@@ -189,6 +189,11 @@ def test_first_high_value_supervisor_approval_remains_pending(
     assert len(claim_updates) == 0
     assert supervisor_inserts[0].args[1][1] == 4
     assert supervisor_inserts[0].args[1][2] == Decimal("150000")
+    # First supervisor approval must not notify the customer.
+    assert not any(
+        "INSERT INTO event_outbox" in call.args[0]
+        for call in mock_cursor.execute.call_args_list
+    )
 @patch("services.claim_service.get_db_connection")
 def test_same_supervisor_cannot_provide_second_approval(
     mock_get_connection,

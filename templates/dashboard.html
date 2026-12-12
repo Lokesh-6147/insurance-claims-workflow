@@ -4,6 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>Customer Dashboard | SafeInsure</title>
 
     <style>
@@ -267,6 +268,170 @@
                 justify-content: space-between;
             }
         }
+
+/* ============================================================
+   INSUREASSIST CHATBOT
+   ============================================================ */
+
+.chatbot-launcher {
+    position: fixed;
+    right: 25px;
+    bottom: 25px;
+    z-index: 1000;
+    border: none;
+    border-radius: 50px;
+    background: #176bc0;
+    color: #ffffff;
+    padding: 15px 22px;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 5px 18px rgba(20, 70, 130, 0.25);
+}
+
+.chatbot-launcher:hover {
+    background: #0d529b;
+}
+
+.chatbot-panel {
+    display: none;
+    position: fixed;
+    right: 25px;
+    bottom: 95px;
+    z-index: 1001;
+    width: 360px;
+    max-width: calc(100vw - 30px);
+    height: 500px;
+    max-height: calc(100vh - 125px);
+    background: #ffffff;
+    border: 1px solid #dce6f1;
+    border-radius: 15px;
+    box-shadow: 0 8px 35px rgba(20, 50, 90, 0.2);
+    overflow: hidden;
+    flex-direction: column;
+}
+
+.chatbot-panel.open {
+    display: flex;
+}
+
+.chatbot-header {
+    background: #0b3b78;
+    color: #ffffff;
+    padding: 17px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.chatbot-header h3 {
+    margin: 0;
+    font-size: 17px;
+}
+
+.chatbot-header p {
+    margin: 5px 0 0;
+    color: #d9eaff;
+    font-size: 12px;
+}
+
+.chatbot-close {
+    border: none;
+    background: transparent;
+    color: #ffffff;
+    font-size: 24px;
+    cursor: pointer;
+}
+
+.chatbot-messages {
+    flex: 1;
+    padding: 15px;
+    overflow-y: auto;
+    background: #f5f8fc;
+}
+
+.chatbot-message {
+    max-width: 85%;
+    padding: 11px 13px;
+    margin-bottom: 12px;
+    border-radius: 12px;
+    font-size: 13px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.chatbot-message.bot {
+    background: #ffffff;
+    color: #263e5d;
+    border: 1px solid #e1e9f2;
+    border-bottom-left-radius: 3px;
+}
+
+.chatbot-message.user {
+    background: #176bc0;
+    color: #ffffff;
+    margin-left: auto;
+    border-bottom-right-radius: 3px;
+}
+
+.chatbot-message.error {
+    background: #fff0f0;
+    color: #a12626;
+    border: 1px solid #f2cccc;
+}
+
+.chatbot-input-area {
+    display: flex;
+    gap: 8px;
+    padding: 12px;
+    border-top: 1px solid #e1e9f2;
+    background: #ffffff;
+}
+
+.chatbot-input {
+    flex: 1;
+    min-width: 0;
+    padding: 11px;
+    border: 1px solid #ccd8e6;
+    border-radius: 8px;
+    outline: none;
+    font-size: 13px;
+}
+
+.chatbot-input:focus {
+    border-color: #176bc0;
+}
+
+.chatbot-send {
+    border: none;
+    background: #176bc0;
+    color: #ffffff;
+    padding: 0 16px;
+    border-radius: 8px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.chatbot-send:disabled {
+    background: #9aadc3;
+    cursor: not-allowed;
+}
+
+@media (max-width: 480px) {
+    .chatbot-launcher {
+        right: 15px;
+        bottom: 15px;
+    }
+
+    .chatbot-panel {
+        right: 10px;
+        bottom: 80px;
+        width: calc(100vw - 20px);
+        height: min(500px, calc(100vh - 100px));
+    }
+}
+
     </style>
 </head>
 
@@ -465,5 +630,276 @@
     <footer>
         SafeInsure · Insurance Claims Processing System
     </footer>
+
+<!-- ============================================================
+     INSUREASSIST CHATBOT
+     ============================================================ -->
+
+<button
+    type="button"
+    id="chatbotLauncher"
+    class="chatbot-launcher"
+    aria-label="Open InsureAssist customer support"
+    aria-expanded="false"
+    aria-controls="chatbotPanel">
+    💬 Ask InsureAssist
+</button>
+
+<div
+    id="chatbotPanel"
+    class="chatbot-panel"
+    role="dialog"
+    aria-label="InsureAssist customer support"
+    aria-hidden="true">
+
+    <div class="chatbot-header">
+        <div>
+            <h3>InsureAssist</h3>
+            <p>Your SafeInsure customer assistant</p>
+        </div>
+
+        <button
+            type="button"
+            id="chatbotClose"
+            class="chatbot-close"
+            aria-label="Close chat">
+            &times;
+        </button>
+    </div>
+
+    <div
+        id="chatbotMessages"
+        class="chatbot-messages"
+        aria-live="polite"
+        aria-relevant="additions">
+
+        <div class="chatbot-message bot">
+            Hello! Welcome to SafeInsure.
+
+            I'm InsureAssist. I can help you understand insurance,
+            policies, claim statuses and the claim process.
+
+            How can I help you today?
+        </div>
+
+    </div>
+
+    <form id="chatbotForm" class="chatbot-input-area">
+
+        <input
+            type="text"
+            id="chatbotInput"
+            class="chatbot-input"
+            placeholder="Type your message..."
+            maxlength="2000"
+            autocomplete="off"
+            aria-label="Your message"
+            required>
+
+        <button
+            type="submit"
+            id="chatbotSend"
+            class="chatbot-send">
+            Send
+        </button>
+
+    </form>
+
+</div>
+<script>
+/* ============================================================
+   INSUREASSIST CHATBOT JAVASCRIPT
+   ============================================================ */
+
+document.addEventListener("DOMContentLoaded", function () {
+
+    const launcher = document.getElementById("chatbotLauncher");
+    const panel = document.getElementById("chatbotPanel");
+    const closeButton = document.getElementById("chatbotClose");
+
+    const form = document.getElementById("chatbotForm");
+    const input = document.getElementById("chatbotInput");
+    const sendButton = document.getElementById("chatbotSend");
+    const messages = document.getElementById("chatbotMessages");
+
+    const csrfToken = document.querySelector(
+        'meta[name="csrf-token"]'
+    ).getAttribute("content");
+
+    // Store only the previous approved topic, never private answers.
+        let previousTopic = null;
+	let previousClaimNumber = null;
+const allowedTopics = new Set([
+    "claim_status",
+    "claim_history",
+    "claim_delay",
+    "documents",
+    "policy",
+    "general_faq"
+]);
+
+    function openChatbot() {
+        panel.classList.add("open");
+        panel.setAttribute("aria-hidden", "false");
+        launcher.setAttribute("aria-expanded", "true");
+        input.focus();
+    }
+
+    function closeChatbot() {
+        panel.classList.remove("open");
+        panel.setAttribute("aria-hidden", "true");
+        launcher.setAttribute("aria-expanded", "false");
+
+        // Start a fresh conversation when the panel is closed.
+        previousTopic = null;
+        previousClaimNumber = null;
+    }
+
+    launcher.addEventListener("click", openChatbot);
+    closeButton.addEventListener("click", closeChatbot);
+
+    function addMessage(message, sender) {
+        const messageElement = document.createElement("div");
+
+        messageElement.classList.add(
+            "chatbot-message",
+            sender
+        );
+
+        // Safely display text without interpreting HTML.
+        messageElement.textContent = message;
+
+        messages.appendChild(messageElement);
+        messages.scrollTop = messages.scrollHeight;
+
+        return messageElement;
+    }
+
+    form.addEventListener("submit", async function (event) {
+
+        event.preventDefault();
+
+        const message = input.value.trim();
+
+        if (!message || sendButton.disabled) {
+            return;
+        }
+
+        addMessage(message, "user");
+
+        input.value = "";
+        sendButton.disabled = true;
+
+        const loadingMessage = addMessage(
+            "InsureAssist is typing...",
+            "bot"
+        );
+
+        try {
+
+            const response = await fetch(
+                "/api/chatbot/message",
+                {
+                    method: "POST",
+                    credentials: "same-origin",
+
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-CSRFToken": csrfToken
+                    },
+
+                    body: JSON.stringify({
+                        message: message,
+                        previous_topic: previousTopic,
+                        previous_claim_number: previousClaimNumber
+		})
+                }
+            );
+
+            let result;
+
+try {
+    result = await response.json();
+} catch (parseError) {
+    throw new Error("Invalid server response.");
+}
+
+loadingMessage.remove();
+
+if (
+    !response.ok ||
+    !result ||
+    typeof result !== "object" ||
+    Array.isArray(result) ||
+    result.success !== true
+) {
+
+                addMessage(
+                    result.error ||
+                    "Unable to process your request. Please try again.",
+                    "error"
+                );
+
+                return;
+            }
+
+// Store a claim number returned by the server.
+if (
+    typeof result.context_claim_number === "string" &&
+    result.context_claim_number.length > 0 &&
+    result.context_claim_number.length <= 64
+) {
+    previousClaimNumber = result.context_claim_number;
+} else if (/\bCLM-[A-Z0-9]+\b/i.test(message)) {
+    // A new explicit claim number was supplied but not verified.
+    previousClaimNumber = null;
+}
+// Otherwise preserve the previously selected claim across topic changes.
+// The server must revalidate ownership before answering claim-specific questions.
+
+            // Accept only topic identifiers returned by the server.
+            if (allowedTopics.has(result.context_topic)) {
+                previousTopic = result.context_topic;
+            } else {
+                previousTopic = null;
+            }
+
+            if (
+    typeof result.answer !== "string" ||
+    !result.answer.trim()
+) {
+    throw new Error("Invalid chatbot answer.");
+}
+
+addMessage(result.answer, "bot");
+
+        } catch (error) {
+
+            loadingMessage.remove();
+
+            addMessage(
+                "Unable to connect to customer support. Please try again later.",
+                "error"
+            );
+
+            console.error(
+                "InsureAssist request failed:",
+                error
+            );
+
+        } finally {
+
+            sendButton.disabled = false;
+            input.focus();
+
+        }
+
+    });
+
+});
+
+
+</script>
+
 </body>
 </html>
